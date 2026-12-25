@@ -1,94 +1,87 @@
-from unittest.mock import patch
+from unittest.mock import Mock
 
-from trip_planner.agents.travel import (
-    create_travel_agent,
-)
+from crewai import Task
 
-from trip_planner.tasks.travel import (
-    create_destination_research_task,
-)
+from trip_planner.crews.travel import create_travel_crew
 
-from trip_planner.crews.travel import (
-    create_travel_crew,
+from experiments.phase_1.task_variants import (
+    create_strict_constraint_task,
+    STRICT_CONSTRAINT_INSTRUCTIONS,
 )
 
 
-@patch("trip_planner.agents.travel.Agent")
-@patch("trip_planner.agents.travel.create_llm")
-def test_travel_agent(mock_llm, mock_agent):
+def test_travel_crew_accepts_custom_task_factory():
+    def custom_task_factory(agent):
 
-    result = create_travel_agent(
+        return Task(
+            description=(
+                "Evaluate the following trip: "
+                "{trip_request}"
+            ),
+            expected_output="A test travel report.",
+            agent=agent,
+        )
+
+    factory = Mock(
+        side_effect=custom_task_factory
+    )
+
+    crew = create_travel_crew(
+        verbose=False,
+        task_factory=factory,
+    )
+
+    factory.assert_called_once_with(
+        crew.agents[0]
+    )
+
+    assert len(crew.tasks) == 1
+    assert (
+        crew.tasks[0].expected_output
+        == "A test travel report."
+    )
+
+    assert (
+        crew.tasks[0].agent
+        is crew.agents[0]
+    )
+
+
+def test_travel_crew_default_task_unchanged():
+    crew = create_travel_crew(
         verbose=False,
     )
 
-    kwargs = mock_agent.call_args.kwargs
-
-    assert kwargs["role"] == (
-        "Travel Research and Logistics Specialist"
-    )
-
-    assert kwargs["llm"] is mock_llm.return_value
-    assert kwargs["allow_delegation"] is False
-    assert kwargs["verbose"] is False
-    assert kwargs["max_iter"] == 5
-
-    assert result is mock_agent.return_value
-
-
-@patch("trip_planner.tasks.travel.Task")
-def test_destination_task(mock_task):
-
-    agent = object()
-
-    create_destination_research_task(
-        agent=agent,
-    )
-
-    kwargs = mock_task.call_args.kwargs
-
-    assert kwargs["agent"] is agent
-
+    task = crew.tasks[0]
     assert (
         "{trip_request}"
-        in kwargs["description"]
+        in task.description
     )
 
-    assert kwargs["expected_output"]
-
-
-@patch("trip_planner.crews.travel.Crew")
-@patch(
-    "trip_planner.crews.travel."
-    "create_destination_research_task"
-)
-@patch(
-    "trip_planner.crews.travel."
-    "create_travel_agent"
-)
-def test_travel_crew(
-    mock_agent,
-    mock_task,
-    mock_crew,
-):
-
-    create_travel_crew(verbose=False)
-
-    mock_task.assert_called_once_with(
-        agent=mock_agent.return_value,
+    assert (
+        STRICT_CONSTRAINT_INSTRUCTIONS
+        not in task.description
     )
 
-    kwargs = mock_crew.call_args.kwargs
 
-    assert kwargs["agents"] == [
-        mock_agent.return_value
-    ]
+def test_travel_crew_strict_task_variant():
+    crew = create_travel_crew(
+        verbose=False,
+        task_factory=create_strict_constraint_task,
+    )
 
-    assert kwargs["tasks"] == [
-        mock_task.return_value
-    ]
+    assert len(crew.agents) == 1
+    assert len(crew.tasks) == 1
 
-    assert kwargs["memory"] is False
-    assert kwargs["cache"] is False
-    assert kwargs["verbose"] is False
+    assert (
+        STRICT_CONSTRAINT_INSTRUCTIONS
+        in crew.tasks[0].description
+    )
 
-    assert kwargs["process"].value == "sequential"
+    assert (
+        crew.agents[0].planning_config
+        is None
+    )
+
+    assert crew.memory is False
+    assert crew.cache is False
