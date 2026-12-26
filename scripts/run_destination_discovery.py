@@ -19,6 +19,8 @@ from trip_planner.models.trip import (
     TripPreferences,
 )
 
+from trip_planner.models.travel_inputs import DestinationDiscoveryInput
+
 from trip_planner.models.discovery import (
     DestinationDiscoveryResult,
 )
@@ -142,6 +144,7 @@ def main() -> None:
         create_destination_discovery_task,
         max_candidates=args.max_candidates,
         structured_output=True,
+        typed_input=True,
     )
 
     crew = create_travel_crew(
@@ -163,13 +166,8 @@ def main() -> None:
     )
 
     start_time = perf_counter()
-    result = crew.kickoff(
-        inputs={
-            "trip_request": request.model_dump_json(
-                indent=2
-            )
-        }
-    )
+    task_input = DestinationDiscoveryInput(trip_request=request)
+    result = crew.kickoff(inputs=task_input.to_crew_inputs())
 
     elapsed = perf_counter() - start_time
     discovery = result.pydantic

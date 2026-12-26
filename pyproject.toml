@@ -29,3 +29,6 @@ include = ["trip_planner*"]
 testpaths = ["tests"]
 addopts = "-v"
 pythonpath = ["."]
+filterwarnings = [
+    "ignore::DeprecationWarning:crewai\\..*",
+]

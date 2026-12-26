@@ -11,6 +11,8 @@ def create_destination_discovery_task(
     agent: Agent,
     max_candidates: int = 10,
     structured_output: bool = False,
+    *,
+    typed_input: bool = False,
 ) -> Task:
 
     if max_candidates < 1:
@@ -18,12 +20,15 @@ def create_destination_discovery_task(
             "max_candidates must be greater than zero"
         )
 
+    # Legacy experiments still use the original trip_request placeholder.
+    input_section = (
+        "INPUT DATA:\n\n{task_input}"
+        if typed_input
+        else "Analyze the following trip requirements:\n\n{trip_request}"
+    )
+
     description = dedent(
         f"""
-        Analyze the following trip requirements:
-
-        {{trip_request}}
-
         OBJECTIVE:
 
         Discover a diverse pool of provisional travel
@@ -98,6 +103,8 @@ def create_destination_discovery_task(
         Do not select a final destination.
         """
     ).strip()
+
+    description = f"{input_section}\n\n{description}"
 
     expected_output = dedent(
         f"""
