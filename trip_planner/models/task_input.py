@@ -1,7 +1,5 @@
 """Reusable input boundary for task-specific data contracts."""
-
 from trip_planner.models.common import DomainModel
-
 
 class TaskInput(DomainModel):
     """Typed application input, serialized to one CrewAI input placeholder."""

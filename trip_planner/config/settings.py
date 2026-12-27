@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
     openrouter_api_key: SecretStr | None = None
+    tavily_api_key: SecretStr | None = None
+    google_maps_api_key: SecretStr | None = None
 
     # --------------------------------------------------
     # Model resolution
@@ -145,6 +147,8 @@ class Settings(BaseSettings):
             "gemini": self.gemini_api_key,
             "groq": self.groq_api_key,
             "openrouter": self.openrouter_api_key,
+            "tavily": self.tavily_api_key,
+            "google_maps": self.google_maps_api_key,
         }
 
         if selected_provider not in api_keys:

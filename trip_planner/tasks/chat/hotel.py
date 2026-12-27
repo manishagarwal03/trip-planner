@@ -1,0 +1,22 @@
+"""Conversational hotel research task."""
+from trip_planner.agents.planning import PlanningAgent
+from trip_planner.models.hotel import HotelResearchReport
+from trip_planner.tasks.base import ResearchTask
+
+
+class HotelResearchTask(ResearchTask):
+    name = "chat_hotel"
+    agent_class = PlanningAgent
+    output_model = HotelResearchReport
+    search_calls = 2
+    extract_calls = 0
+    maps_calls = 0
+    expected_output = 'A concise HotelResearchReport with only relevant structured fields populated, up to ten generic findings if needed, evidence IDs, limitations and optional follow-up.'
+    description = """
+Answer the accommodation question only, focusing on the city specified in the latest message or base_city. For named properties, use focused web searches before asserting amenities. Suggest a few suitable areas or named
+properties when relevant, supported by retrieved sources. Match family size,
+preferences and budget when known. No booking inventory or real-time hotel
+pricing provider is connected; never claim availability or exact current fares.
+If exact dates matter, ask or provide provisional options.
+For named hotels populate hotels (at most three); use recommended_areas for area suggestions, findings for general questions. Do not repeat the same facts in findings. Unknown amenities remain null. Price requires a retrieved source and a clear price_basis; leave price null otherwise. Never imply live availability.
+"""

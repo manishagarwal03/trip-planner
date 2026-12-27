@@ -427,3 +427,68 @@ def test_transportation_tasks_can_run_standalone(agent, request_data, monkeypatc
     assert [name for name, _ in calls] == [
         "primary_transportation", "local_transportation"
     ]
+
+
+def test_tool_flow_replenishes_and_researches_per_candidate(agent, request_data, monkeypatch):
+    """Real Crew/Flow and bound tools; fake provider/LLM output, no network."""
+    from trip_planner.models.research import TravelResearchPolicy
+    from trip_planner.tools.web_search import WebSearchTool
+
+    discovery_rounds = []
+    primary_calls = []
+    local_calls = []
+
+    def fake_search(self, query, max_results=3):
+        return json.dumps({
+            "status": "ok", "provider": "tavily",
+            "retrieved_at": "2026-12-26T00:00:00Z", "results": [{
+                "url": "https://example.com/route",
+                "title": "Mock route source", "content": "Example route evidence",
+            }],
+        })
+
+    monkeypatch.setattr(WebSearchTool, "_run", fake_search)
+
+    def execute_task(self, task, context=None, tools=None):
+        assert self is agent
+        search = next(t for t in task.tools if t.name == "web_search")
+        ref = json.loads(search._run("Mock route lookup"))["results"][0]["evidence_id"]
+        data = json.loads(task.description.split("INPUT DATA:\n\n", 1)[1].split("\n\nOBJECTIVE:", 1)[0])
+        if task.name == "destination_discovery":
+            discovery_rounds.append(data)
+            cities = [("Muscat", "Oman"), ("Tbilisi", "Georgia")] if len(discovery_rounds) == 1 else [
+                ("Tbilisi", "Georgia"), ("Yerevan", "Armenia"),
+            ]
+            candidates = [candidate(city, country) for city, country in cities]
+            for c in candidates:
+                c.evidence_ids = [ref]
+            response = DestinationDiscoveryResult(candidates=candidates)
+        elif task.name == "primary_transportation":
+            assert len(data["candidates"]) == 1
+            c = data["candidates"][0]
+            primary_calls.append(c["city_or_region"])
+            assessment = primary_assessment(c["city_or_region"], c["country"], 3)
+            option = assessment.options[0]
+            option.evidence_ids = [ref]
+            option.flight_duration_evidence_ids = [ref]
+            option.nonstop_evidence_ids = [ref]
+            response = PrimaryTransportationResult(assessments=[assessment])
+        else:
+            assert len(data["destinations"]) == 1
+            c = data["destinations"][0]["candidate"]
+            local_calls.append(c["city_or_region"])
+            assessment = local_assessment(c["city_or_region"], c["country"])
+            assessment.evidence_ids = [ref]
+            response = LocalTransportationResult(assessments=[assessment])
+        return response.model_dump_json()
+
+    monkeypatch.setattr(Agent, "execute_task", execute_task)
+    flow = run_flow(agent, request_data, shortlist_size=2, max_candidates=2,
+                    research_policy=TravelResearchPolicy())
+    assert len(discovery_rounds) == 2
+    assert "Tbilisi, Georgia" in discovery_rounds[1]["previously_considered"]
+    assert primary_calls == ["Tbilisi", "Yerevan"]
+    assert set(local_calls) == {"Tbilisi", "Yerevan"}
+    assert len(flow.state.result.transportation_validation.shortlisted_destinations) == 2
+    assert len(flow.state.result.evidence) == 6
+    assert all(m["tool_calls"] == {"search": 1} for m in flow.state.metrics)

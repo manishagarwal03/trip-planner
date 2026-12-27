@@ -1,6 +1,7 @@
 from pydantic import Field
 from trip_planner.models.common import DomainModel
 from trip_planner.models.trip import TripRequest
+from trip_planner.models.research import ResearchEvidence
 
 from trip_planner.models.discovery import (
     DestinationCandidate,
@@ -18,6 +19,7 @@ from trip_planner.models.transportation import (
 
 class DestinationResearchContext(DomainModel):
     """Validated, cumulative research for one candidate."""
+
     candidate: DestinationCandidate
     primary_transportation: EvaluatedDestination | None = None
     shortlisted: bool = False
@@ -26,6 +28,7 @@ class DestinationResearchContext(DomainModel):
 
 class TravelResearchResult(DomainModel):
     request: TripRequest
+    evidence: list[ResearchEvidence] = Field(default_factory=list)
     discovery: DestinationDiscoveryResult
     candidate_validation: CandidateValidationResult
 

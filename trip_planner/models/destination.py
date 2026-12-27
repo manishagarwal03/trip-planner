@@ -1,7 +1,5 @@
 from pydantic import Field
-
 from trip_planner.models.common import DomainModel
-
 
 class DestinationRecommendation(DomainModel):
     city: str = Field(min_length=1)

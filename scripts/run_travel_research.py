@@ -9,6 +9,7 @@ from trip_planner.agents.travel import create_travel_agent
 from trip_planner.flows.travel_research import TravelResearchFlow
 from trip_planner.llm import LLMOverrides
 from trip_planner.models.trip import TripRequest
+from trip_planner.models.research import TravelResearchPolicy
 from trip_planner.models.travel_research import TravelResearchResult
 
 from scripts.run_destination_discovery import (
@@ -78,6 +79,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
     )
 
+    parser.add_argument("--research-mode", choices=["tools", "llm-only"], default="tools")
+    parser.add_argument("--research-policy", type=Path, default=None,
+                        help="JSON overrides for per-stage tool budgets and discovery rounds")
+    parser.add_argument("--max-iter", type=positive_int, default=15)
+
     parser.add_argument(
         "--verbose",
         action="store_true",
@@ -99,13 +105,15 @@ def run_travel_research(
     shortlist_size: int = 3,
     max_options: int = 2,
     verbose: bool = False,
+    research_policy: TravelResearchPolicy | None = None,
+    max_iter: int = 15,
 ) -> tuple[TravelResearchResult, list[dict]]:
     """Create one agent and execute a fresh travel research Flow."""
 
     agent = create_travel_agent(
         overrides=overrides,
         verbose=verbose,
-        max_iter=5,
+        max_iter=max_iter if research_policy is not None else 5,
         planning_config=None,
     )
 
@@ -115,6 +123,7 @@ def run_travel_research(
         shortlist_size=shortlist_size,
         max_options_per_destination=max_options,
         verbose=verbose,
+        research_policy=research_policy,
     )
 
     flow.state.request = request
@@ -211,18 +220,14 @@ def print_summary(
     total_calls = 0
 
     for metric in metrics:
-
         usage = metric["token_usage"]
-
         tokens = usage.get("total_tokens", 0) or 0
-
         calls = usage.get("successful_requests", 0) or 0
-
         total_tokens += tokens
         total_calls += calls
 
         print(
-            f"{metric['stage']}: "
+            f"{metric['stage']} {metric.get('scope', '')}: "
             f"{metric['elapsed_seconds']}s, "
             f"{tokens} tokens, "
             f"{calls} successful calls"
@@ -234,12 +239,19 @@ def print_summary(
 
     print(f"Total tokens: {total_tokens}")
     print(f"Total successful LLM calls: {total_calls}")
+    for metric in metrics:
+        if "tool_calls" in metric:
+            print(f"{metric['stage']} / {metric['scope']}: {metric['tool_calls']}, "
+                  f"failures={metric['tool_failures']}, denied={metric['tool_denied']}, "
+                  f"evidence={metric['evidence_count']}")
 
 
 def save_results(
     research: TravelResearchResult,
     metrics: list[dict],
     elapsed: float,
+    *,
+    metrics_only: bool = False,
 ) -> Path:
 
     timestamp = datetime.now(
@@ -257,10 +269,11 @@ def save_results(
 
     result_path = directory / "travel_research.json"
 
-    result_path.write_text(
-        research.model_dump_json(indent=2),
-        encoding="utf-8",
-    )
+    if not metrics_only:
+        result_path.write_text(
+            research.model_dump_json(indent=2),
+            encoding="utf-8",
+        )
 
     metrics_path = directory / "metrics.json"
 
@@ -308,6 +321,18 @@ def main() -> None:
         request.model_dump_json(indent=2)
     )
 
+    policy = None
+    if args.research_mode == "tools":
+        policy = (TravelResearchPolicy.model_validate_json(args.research_policy.read_text())
+                  if args.research_policy else TravelResearchPolicy())
+        # Fail fast rather than spending LLM tokens with missing credentials.
+        from trip_planner.config.settings import get_settings
+        settings = get_settings()
+        if any(b.search_calls or b.extract_calls for b in (policy.discovery, policy.primary, policy.local)):
+            settings.get_api_key("tavily")
+        if any(b.maps_calls for b in (policy.discovery, policy.primary, policy.local)):
+            settings.get_api_key("google_maps")
+
     start = perf_counter()
 
     research, metrics = run_travel_research(
@@ -317,6 +342,8 @@ def main() -> None:
         shortlist_size=args.shortlist_size,
         max_options=args.max_options,
         verbose=args.verbose,
+        research_policy=policy,
+        max_iter=args.max_iter,
     )
 
     elapsed = perf_counter() - start
@@ -325,6 +352,7 @@ def main() -> None:
         research=research,
         metrics=metrics,
         elapsed=elapsed,
+        metrics_only=policy is not None,
     )
 
     print_summary(
@@ -333,9 +361,13 @@ def main() -> None:
         elapsed=elapsed,
     )
 
-    print(
-        f"\nResults saved to: {directory}"
-    )
+    if policy is not None:
+        print_section("RESEARCH RESULT (TRANSIENT)")
+        print("Route data attribution: Google Maps. Estimates are provisional.")
+        print(research.model_dump_json(indent=2))
+        print(f"\nOnly execution metrics saved to: {directory}")
+    else:
+        print(f"\nResults saved to: {directory}")
 
 
 if __name__ == "__main__":

@@ -1,8 +1,12 @@
+from typing import Literal
+from pydantic import AliasChoices
+from trip_planner.models.specialist import SpecialistReport
 from enum import StrEnum
 from pydantic import Field
 from trip_planner.models.common import DomainModel
 
 class DestinationCandidate(DomainModel):
+    evidence_ids: list[str] = Field(default_factory=list)
     city_or_region: str = Field(min_length=1)
     country: str = Field(min_length=1)
     suitability_rationale: str = Field(min_length=1)
@@ -13,7 +17,6 @@ class DestinationCandidate(DomainModel):
     feasibility_questions: list[str] = Field(
         default_factory=list
     )
-
 
 class DestinationDiscoveryResult(DomainModel):
     candidates: list[DestinationCandidate] = Field(
@@ -66,3 +69,27 @@ class CandidateValidationResult(DomainModel):
     @property
     def rejected_count(self) -> int:
         return len(self.rejected_candidates)
+
+# Conversational output reuses the original candidate contract, including
+# experiences and feasibility questions. Legacy discovery remains unchanged.
+
+
+class DiscoveryOption(DestinationCandidate):
+    suitability_rationale: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("suitability_rationale", "rationale"),
+    )
+    estimated_max_flight_hours: float | None = Field(default=None, gt=0)
+    nonstop: bool | None = None
+    duration_evidence_ids: list[str] = Field(default_factory=list)
+    nonstop_evidence_ids: list[str] = Field(default_factory=list)
+
+    @property
+    def rationale(self) -> str:
+        """Compatibility with the v1/v2 conversational API."""
+        return self.suitability_rationale
+
+
+class DiscoveryReport(SpecialistReport):
+    report_type: Literal["discovery"] = "discovery"
+    candidates: list[DiscoveryOption] = Field(default_factory=list)

@@ -22,6 +22,7 @@ class ResearchNotes(DomainModel):
 
 class DestinationDiscoveryInput(TaskInput):
     trip_request: TripRequest
+    previously_considered: list[str] = Field(default_factory=list)
 
 
 class PrimaryTransportationInput(TaskInput):

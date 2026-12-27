@@ -1,4 +1,6 @@
+from trip_planner.models.specialist import Finding, SpecialistReport
 from enum import StrEnum
+from typing import Literal
 from pydantic import Field, model_validator
 from trip_planner.models.common import DomainModel, Money
 
@@ -15,7 +17,6 @@ class TransportationMode(StrEnum):
     TRAM = "tram"
     WALKING = "walking"
     OTHER = "other"
-
 
 class ConstraintStatus(StrEnum):
     SATISFIED = "satisfied"
@@ -52,6 +53,10 @@ class EstimatedCostRange(DomainModel):
 
 
 class TransportationOption(DomainModel):
+    cost_evidence_ids: list[str] = Field(default_factory=list)
+    flight_duration_evidence_ids: list[str] = Field(default_factory=list)
+    nonstop_evidence_ids: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list)
     mode: TransportationMode
     departure_hub: str = Field(min_length=1)
     arrival_hub: str = Field(min_length=1)
@@ -165,6 +170,7 @@ class EvaluatedDestination(DomainModel):
     )
 
     shortlist_eligible: bool
+    evidence_status: Literal["not_assessed", "provisionally_eligible", "estimated_conflict", "insufficient_evidence"] = "not_assessed"
 
 
 class TransportationValidationResult(DomainModel):
@@ -182,6 +188,7 @@ class TransportationValidationResult(DomainModel):
 
 
 class LocalMobilityOption(DomainModel):
+    evidence_ids: list[str] = Field(default_factory=list)
     mode: TransportationMode
     description: str = Field(min_length=1)
     convenience: ConvenienceLevel
@@ -196,6 +203,7 @@ class LocalMobilityOption(DomainModel):
 
 
 class RegionalJourney(DomainModel):
+    evidence_ids: list[str] = Field(default_factory=list)
     origin: str = Field(min_length=1)
     destination: str = Field(min_length=1)
     recommended_mode: TransportationMode
@@ -216,6 +224,7 @@ class RegionalJourney(DomainModel):
 
 
 class LocalTransportationAssessment(DomainModel):
+    evidence_ids: list[str] = Field(default_factory=list)
     city_or_region: str = Field(min_length=1)
     country: str = Field(min_length=1)
 
@@ -270,3 +279,11 @@ class LocalTransportationResult(DomainModel):
     limitations: list[str] = Field(
         default_factory=list
     )
+
+class TransportationReport(SpecialistReport):
+    """Populate only the parts relevant to the current user's question."""
+    report_type: Literal["transport"] = "transport"
+    primary_options: list[TransportationOption] = Field(default_factory=list)
+    local_mobility_options: list[LocalMobilityOption] = Field(default_factory=list)
+    regional_journeys: list[RegionalJourney] = Field(default_factory=list)
+    restrictions: list[Finding] = Field(default_factory=list)

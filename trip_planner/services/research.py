@@ -1,0 +1,86 @@
+"""In-memory research ledger. No provider content is persisted here."""
+from collections import Counter
+from uuid import uuid4
+
+from trip_planner.models.research import ResearchBudget, ResearchEvidence
+
+
+class ResearchSession:
+    def __init__(self, stage: str, scope: str, budget: ResearchBudget):
+        self.stage = stage
+        self.scope = scope
+        self.budget = budget
+        self.calls = Counter()
+        self.denied = Counter()
+        self.failures = Counter()
+        self.evidence: dict[str, ResearchEvidence] = {}
+        self.discovered_urls: set[str] = set()
+        self.map_routes: dict[str, dict] = {}
+        self._prefix = uuid4().hex[:12]
+
+    def __deepcopy__(self, memo):
+        # CrewAI/Pydantic may copy tool objects. Copies must share the
+        # same quota and evidence ledger within this execution session.
+        return self
+
+    def reserve(self, kind: str) -> bool:
+        limit = getattr(self.budget, f"{kind}_calls")
+        if self.calls[kind] >= limit:
+            self.denied[kind] += 1
+            return False
+        self.calls[kind] += 1
+        return True
+
+    def record(self, kind: str, data: dict) -> dict:
+        """Attach identifiers only to actually retrieved, usable results."""
+        if data.get("status") not in ("ok", "partial"):
+            self.failures[kind] += 1
+            return data
+        if kind == "maps":
+            if data.get("status") == "ok" and data.get("distance_meters") is not None and data.get("duration_seconds") is not None:
+                data["evidence_id"] = self._add(kind, data)
+                self.map_routes[data["evidence_id"]] = {
+                    key: data.get(key) for key in ("origin", "destination", "travel_mode",
+                        "distance_meters", "duration_seconds", "origin_match", "destination_match")
+                }
+            return data
+        if not data.get("results"):
+            self.failures[kind] += 1
+        if data.get("status") == "partial":
+            self.failures[kind] += 1
+        for item in data.get("results", []):
+            if not item.get("url") or not str(item.get("content", "")).strip():
+                continue
+            if kind == "search":
+                self.discovered_urls.add(item["url"])
+            elif item["url"] not in self.discovered_urls:
+                continue
+            item["evidence_id"] = self._add(kind, data, item)
+        return data
+
+    def _add(self, kind, data, item=None):
+        item = item or {}
+        key = f"{self._prefix}-{len(self.evidence) + 1}"
+        self.evidence[key] = ResearchEvidence(
+            evidence_id=key, stage=self.stage, scope=self.scope, kind=kind,
+            provider=data["provider"], retrieved_at=str(data["retrieved_at"]),
+            url=item.get("url"), title=item.get("title"),
+            attribution=data.get("attribution"),
+        )
+        return key
+
+    def valid_ids(self, ids: list[str], kinds=None) -> list[str]:
+        return list(dict.fromkeys(
+            key for key in ids
+            if key in self.evidence
+            and (kinds is None or self.evidence[key].kind in kinds)
+        ))
+
+    def metrics(self) -> dict:
+        return {
+            "scope": self.scope,
+            "tool_calls": dict(self.calls),
+            "tool_failures": dict(self.failures),
+            "tool_denied": dict(self.denied),
+            "evidence_count": len(self.evidence),
+        }

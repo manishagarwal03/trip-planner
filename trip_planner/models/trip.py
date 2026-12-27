@@ -1,5 +1,4 @@
 from datetime import date
-
 from pydantic import Field, model_validator
 
 from trip_planner.models.common import (
@@ -8,7 +7,6 @@ from trip_planner.models.common import (
     TravelStyle,
     TripPriority,
 )
-
 
 class TravellerGroup(DomainModel):
     adults: int = Field(ge=1)

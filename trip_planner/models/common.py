@@ -3,7 +3,6 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
 class DomainModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

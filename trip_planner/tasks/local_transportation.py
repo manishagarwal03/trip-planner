@@ -143,7 +143,7 @@ def create_local_transportation_task(
 
         RELIABILITY:
 
-        No live transportation providers are available.
+        No live booking/inventory provider is available.
 
         All estimates and operational information
         remain provisional.

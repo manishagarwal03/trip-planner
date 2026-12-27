@@ -1,0 +1,488 @@
+"""Small, deterministic guards around the Concierge's proposed updates and intent.
+
+The model still interprets language. These checks reject ungrounded updates and
+handle a few high-confidence phrases seen in regression tests, not arbitrary NLU.
+"""
+import re
+from decimal import Decimal, InvalidOperation
+
+from pydantic import ValidationError
+
+from trip_planner.models.conversation import (
+    Capability, ContextField, ContextUpdate, ConversationState, RouterDecision,
+    TripContext, TurnDecision,
+)
+from trip_planner.services.candidate_validation import normalize_country, normalize_text
+from trip_planner.services.country_names import exact_country_name
+
+_GCC = ("United Arab Emirates", "Oman", "Saudi Arabia", "Bahrain", "Qatar", "Kuwait")
+_GROUPS = {"gcc", "gcc country", "gcc countries", "gulf cooperation council",
+           "gulf cooperation council countries", "gcc states"}
+_NULL = {"", "null", "none", "unknown", "n/a", "not specified", "undefined"}
+_WORD_NUMBERS = dict(zip(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(),
+    range(21),
+))
+_CONSTRAINTS = {"max_flight_hours", "direct_flights_only", "total_budget", "excluded_countries"}
+_PREFERENCES = {"travel_style", "priority", "preferred_activities", "dietary_preferences",
+                "preferred_countries", "direct_flights_preferred"}
+_TRAVELLERS = {"adults", "children_count", "children_ages"}
+_LISTS = {"excluded_countries", "preferred_countries", "preferred_activities", "dietary_preferences",
+          "passport_nationalities", "accommodation_preferences", "mobility_preferences", "places_of_interest"}
+_BOOLEANS = {"direct_flights_only", "direct_flights_preferred"}
+_NUMBERS = {"duration_days", "adults", "children_count", "children_ages", "max_flight_hours"}
+_ALIASES = {"india": "indian", "indian": "india", "uae": "united arab emirates",
+            "united arab emirates": "uae", "uk": "united kingdom", "usa": "united states",
+            "family": "family", "solo": "solo", "couple": "couple"}
+_CLEAR = re.compile(r"\b(?:remove|clear|forget|drop|no longer|not anymore|no (?:budget|limit|restriction)|any (?:country|destination)|allow|include again|reset)\b", re.I)
+
+
+def excluded_countries(values):
+    expanded = []
+    seen = set()
+    for value in values:
+        for country in (_GCC if normalize_text(value) in _GROUPS else (value,)):
+            key = normalize_country(country)
+            if key not in seen:
+                seen.add(key)
+                expanded.append(country)
+    return expanded
+
+
+def excluded_keys(values):
+    return {normalize_country(country) for country in excluded_countries(values)}
+
+
+def _norm(value):
+    return " ".join(str(value).casefold().replace("’", "'").split())
+
+
+def _contains(message, quote):
+    return bool(quote and _norm(quote) not in _NULL and _norm(quote) in _norm(message))
+
+
+def _mentioned(value, quote):
+    value = _norm(value).replace("_", " ")
+    text = _norm(quote).replace("_", " ")
+    return bool(value not in _NULL and (
+        re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text)
+        or (_ALIASES.get(value) and re.search(r"(?<!\w)" + re.escape(_ALIASES[value]) + r"(?!\w)", text))
+    ))
+
+
+def _number(value, quote):
+    val = Decimal(value.replace(",", ""))
+    possible = set()
+    for raw in re.findall(r"\b\d[\d,]*(?:\.\d+)?\b", quote):
+        try:
+            possible.add(Decimal(raw.replace(",", "")))
+        except InvalidOperation:
+            pass
+    possible.update(Decimal(_WORD_NUMBERS[w]) for w in re.findall(r"[a-z]+", quote.lower())
+                    if w in _WORD_NUMBERS)
+    if not val.is_finite() or val not in possible:
+        raise ValueError("number not stated in quote")
+    return val
+
+
+def _path(field):
+    if field in _CONSTRAINTS:
+        return ("constraints", field)
+    if field in _PREFERENCES:
+        return ("preferences", field)
+    if field in _TRAVELLERS:
+        return ("travellers", field)
+    return (field,)
+
+
+def _value(update, current_date, pending_fields=()):
+    field, values, quote = update.field.value, update.values, update.quote
+    if update.clear:
+        if not _CLEAR.search(quote):
+            raise ValueError("clear needs explicit removal")
+        if field in _LISTS:
+            # Clearing a whole list requires a whole-list instruction, not
+            # "remove Oman" (which must not silently remove all exclusions).
+            if not re.search(r"\b(?:all|any|every|no exclusions|no restrictions|clear the list|clear exclusions)\b", quote, re.I):
+                raise ValueError("whole-list clear not stated")
+            return []
+        if field == "direct_flights_only":
+            return False
+        return None
+    if not values or any(_norm(v) in _NULL for v in values):
+        raise ValueError("unknown placeholder")
+    if field == "total_budget":
+        if len(values) != 2 or not re.search(r"budget|cost|spend|aed|usd|eur|inr|gbp", quote, re.I):
+            raise ValueError("budget amount and currency required")
+        amount = _number(values[0], quote)
+        if not _mentioned(values[1], quote):
+            raise ValueError("budget currency not stated")
+        return {"amount": str(amount), "currency": values[1].upper()}
+    if field in _NUMBERS:
+        # An explicitly singular child is one, not an invented default.
+        if field == "children_count" and values == ["1"] and re.search(
+                r"\b(?:a|an|one)\s+(?:(?:[\w-]+)[ -]year[ -]old\s+)?(?:child|kid|son|daughter)\b", quote, re.I):
+            return 1
+        nums = [_number(v, quote) for v in values]
+        if field == "max_flight_hours":
+            if len(nums) != 1 or not re.search(r"hour|\bhrs?\b", quote, re.I):
+                raise ValueError("flight duration not stated")
+            return float(nums[0])
+        if any(n != int(n) for n in nums):
+            raise ValueError("integer required")
+        if field == "children_ages":
+            if not re.search(r"child|kid|son|daughter|year|age", quote, re.I):
+                raise ValueError("child age not stated")
+            return [int(n) for n in nums]
+        if len(nums) != 1:
+            raise ValueError("one number required")
+        units = {"duration_days": r"day", "adults": r"adult", "children_count": r"child|kid|son|daughter"}
+        if not re.search(units[field], quote, re.I) and field not in pending_fields:
+            raise ValueError("numeric field not stated")
+        return int(nums[0])
+    if field in _BOOLEANS:
+        if len(values) != 1 or values[0].lower() not in {"true", "false"}:
+            raise ValueError("boolean required")
+        if not re.search(r"non.?stop|direct flight|layover|connect", quote, re.I):
+            raise ValueError("flight preference not stated")
+        return values[0].lower() == "true"
+    if field in _LISTS:
+        if not all(_mentioned(v, quote) or (field == "excluded_countries" and
+                normalize_text(v) in _GROUPS and re.search(r"\bgcc\b", quote, re.I)) for v in values):
+            raise ValueError("list value not stated")
+        return excluded_countries(values) if field == "excluded_countries" else values
+    if len(values) != 1:
+        raise ValueError("one value required")
+    val = values[0]
+    if field == "start_date":
+        from datetime import date
+        parsed = date.fromisoformat(val)
+        # Fail closed on provider placeholder dates. Accept ISO date or the
+        # day/month/year components of a clearly explicit date.
+        if parsed < current_date or (val not in quote and not (
+                str(parsed.year) in quote and str(parsed.day) in quote
+                and parsed.strftime("%B").lower() in quote.lower())):
+            raise ValueError("exact future date not stated")
+        return parsed
+    if not _mentioned(val, quote):
+        raise ValueError("value not stated")
+    return val
+
+
+def _explicit_actions(message):
+    """High-confidence current-message overrides; None means use grounded LLM intent."""
+    m = _norm(message)
+    if re.fullmatch(r"(?:hi|hello|hey|thanks|thank you|how are you|hi[, ]+how are you)[.!? ]*", m):
+        return []
+    # Intent verbs rather than keywords alone (e.g. holding a Golden Visa is not a visa query).
+    acts = []
+    if re.search(r"\b(?:suggest|recommend|find|compare|show|give)(?:\b.{0,55})\b(?:destinations?|countries|places to visit)\b", m):
+        acts.append(Capability.DISCOVERY)
+    if re.search(r"\b(?:can|could|should|how|where|what|find|check|suggest|recommend|compare)\b.{0,65}\b(?:drive|driving|rent a car|car rental|flights?|train|transport|self.drive|transfer)\b|\b(?:drive|flights?)\s+(?:from|to)\b", m):
+        # Flight limits within destination discovery are constraints, not a
+        # second research request. An explicit separate flight request remains valid.
+        if Capability.DISCOVERY not in acts or re.search(
+                r"(?:[.;]|\band\b)\s*(?:also\s+)?(?:find|check|compare|show|search|research)\s+(?:direct |nonstop )?(?:flights?|transport)", m):
+            acts.append(Capability.TRANSPORT)
+    if re.search(r"\b(?:suggest|recommend|find|compare|show|give|which|what|any)\b.{0,65}\b(?:hotels?|accommodation|resorts?)\b|\bwhere (?:should|can) (?:we|i) stay\b|\bhotels? in\b", m):
+        acts.append(Capability.HOTEL)
+    if re.search(r"\b(?:do|does|would|will)\b.{0,40}\bneed\b.{0,20}\bvisa\b|\b(?:what|check|explain|find)\b.{0,45}\b(?:visa|entry (?:requirements|rules)|passport requirements)\b|\bvisa requirements\b|\b(?:can|could)\b.{0,35}\benter\b.{0,35}\bvisa\b", m):
+        acts.append(Capability.VISA)
+    if re.search(r"\b(?:create|make|build|suggest|plan|give|prepare|design|show)\b.{0,65}\b(?:itinerary|day.by.day|activities|budget plan)\b", m):
+        acts.append(Capability.ITINERARY)
+    if re.search(r"\b(?:complete|full|entire|end.to.end)\b.{0,25}\b(?:trip|vacation|holiday|plan)\b", m):
+        acts.append(Capability.COMPLETE)
+    if acts:
+        return list(dict.fromkeys(acts))
+    if re.match(r"^(?:i|we) (?:want|would like|am|are) (?:to )?(?:plan|planning|consider|considering)\b", m) and not re.search(r"\b(?:suggest|recommend|itinerary|complete|find|search)\b", m):
+        return []
+    if re.match(r"^(?:we|i) (?:are|have|prefer|like|want to spend)\b|^(?:our|my) budget\b", m):
+        return []
+    if re.search(r"\b(?:looks interesting|sounds good|sounds great|let.s go with)\b", m):
+        return []
+    return None
+
+
+def _candidate_place(state, message, ctx, force_selection=False):
+    """Resolve a named previously discovered city/country or an explicit ordinal."""
+    m = _norm(message)
+    ordinal = re.fullmatch(r"(?:the )?(?:option\s*)?(first|second|third|fourth|fifth|[1-5])(?: one| option)?[.! ]*", m)
+    if ordinal:
+        indexes = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+        index = indexes.get(ordinal[1], int(ordinal[1]) if ordinal[1].isdigit() else 0)
+        if index <= len(state.discoveries):
+            return state.discoveries[index - 1].city_or_region, state.discoveries[index - 1].country
+    # Exact city/region tokens from actual candidates, rather than a hard-coded destination catalog.
+    for candidate in state.discoveries:
+        city = candidate.city_or_region.split(" & ")[0].strip()
+        if _mentioned(city, message):
+            return city, candidate.country
+        if _mentioned(candidate.country, message):
+            return city, candidate.country
+    if not ctx.destination or force_selection:
+        match = re.search(r"^([A-Z][\w -]{1,40}?)\s+(?:looks interesting|sounds (?:good|great))\b", message)
+        if match:
+            return match[1].strip(), exact_country_name(match[1])
+    return None
+
+
+def _recover_explicit(ctx, message, actions, applied):
+    """Recover only clear, unit-qualified phrases; ambiguous language stays with NLU."""
+    m = message
+    number = r"(\d{1,2}|" + "|".join(_WORD_NUMBERS) + r")"
+    def n(raw):
+        return int(raw) if raw.isdigit() else _WORD_NUMBERS[raw.lower()]
+    def mark(field):
+        applied.append(field + " (explicit phrase)")
+    # Restrict headcount recovery to affirmative group declarations.
+    if re.match(r"\s*(?:we are|we have|there are|travell?ers?:)\b", m, re.I) and not re.search(r"\b(?:not|maybe|or|either|instead of)\b", m, re.I):
+        adults = re.search(r"\b" + number + r"\s+adults?\b", m, re.I)
+        age = re.search(r"\b(a|an|one)\s+" + number + r"[ -]year[ -]old\s+(?:child|kid|son|daughter)\b", m, re.I)
+        if adults or age:
+            from trip_planner.models.conversation import PartialTravellerGroup
+            group = ctx.travellers or PartialTravellerGroup()
+            if adults and n(adults[1]) >= 1:
+                group.adults = n(adults[1]); mark("adults")
+            if age and 0 <= n(age[2]) <= 17 and len(re.findall(r"\b(?:child|kid|son|daughter)\b", m, re.I)) == 1 and not re.search(r"\b(?:another|other|plus|children|kids)\b", m, re.I):
+                group = group.model_copy(update={"children_count": 1, "children_ages": [n(age[2])]})
+                group = PartialTravellerGroup.model_validate(group.model_dump())
+                mark("children_count"); mark("children_ages")
+            if group.adults is not None or group.children_count is not None or group.children_ages is not None:
+                ctx.travellers = group
+    budget = re.search(r"\b(?:budget(?:\s+of|\s+is)?|spend)\s+(AED|USD|EUR|GBP|INR)\s+([\d,]+(?:\.\d+)?)\b", m, re.I)
+    if budget and not re.search(r"\b(?:not|maybe|or|instead of)\b", m, re.I):
+        from trip_planner.models.common import Money
+        ctx.constraints.total_budget = Money(amount=Decimal(budget[2].replace(",", "")), currency=budget[1].upper())
+        mark("total_budget")
+    limit = re.search(r"\b(?:within|at most|maximum(?: of)?|up to|no more than)\s+" + number + r"\s*(?:hours?|hrs?)\b.{0,25}\b(?:flights?|flying)\b", m, re.I)
+    if limit and n(limit[1]) > 0 and not re.search(r"\b(?:not|instead of)\b", m, re.I):
+        ctx.constraints.max_flight_hours = n(limit[1]); mark("max_flight_hours")
+    if re.match(r"\s*(?:we|i) (?:have|hold)\b", m, re.I) and re.search(r"\b(?:UAE|United Arab Emirates)\s+Golden Visas?\b", m, re.I) and not re.search(r"\b(?:not|expired|maybe|or)\b", m, re.I):
+        ctx.residence_country = "United Arab Emirates"
+        ctx.residence_status = "UAE Golden Visa"
+        mark("residence_country"); mark("residence_status")
+    if Capability.HOTEL in actions:
+        city = re.search(r"\b(?:hotels?|accommodation)\s+in\s+([A-Z][\w .'-]{0,48}?)(?=\s+(?:with|for|near|under|that|and)\b|[,!?]|\.$|$)", m)
+        if city and not re.search(r"\b(?:compare|or|instead)\b", m, re.I):
+            ctx.base_city = city[1].strip(); mark("base_city")
+        if re.search(r"\bwith\s+(?:free )?parking\b", m, re.I):
+            ctx.accommodation_preferences = list(dict.fromkeys(ctx.accommodation_preferences + ["parking"])); mark("accommodation_preferences")
+        if re.search(r"\bvegetarian breakfast\b", m, re.I) and not re.search(r"\b(?:no|not|without)\b", m, re.I):
+            ctx.accommodation_preferences = list(dict.fromkeys(ctx.accommodation_preferences + ["vegetarian breakfast"])); mark("accommodation_preferences")
+        # A breakfast preference alone does not imply a global dietary restriction.
+    if Capability.TRANSPORT in actions:
+        place = re.search(r"\b(?:drive|travel|go)\s+to\s+([A-Z][\w -]{0,48}?)(?=\s+(?:from|with|in|by|during)\b|[,.!?]|$)", m)
+        if place:
+            ctx.places_of_interest = list(dict.fromkeys(ctx.places_of_interest + [place[1].strip()])); mark("places_of_interest")
+    if Capability.ITINERARY in actions:
+        pace = re.search(r"\b(relaxed|slow-paced|fast-paced|leisurely)\b", m, re.I)
+        if pace and not re.search(r"\b(?:not|less)\b", m, re.I):
+            ctx.itinerary_pace = pace[1].lower(); mark("itinerary_pace")
+
+
+def prepare_decision(state: ConversationState, proposed: RouterDecision, message: str, current_date):
+    """Validate patches, reconcile high-confidence intent and prepare routing diagnostics."""
+    data = state.context.model_dump(mode="python")
+    applied, rejected = [], []
+    explicit = _explicit_actions(message)
+    # A bare candidate name or ordinal selects an option; it is not another
+    # destination discovery request.
+    bare = _norm(message).strip(".! ")
+    if any(bare in {_norm(c.country), _norm(c.city_or_region),
+                    _norm(c.city_or_region.split(" & ")[0])} for c in state.discoveries
+           ) or (state.discoveries and re.fullmatch(r"(?:the )?(?:option\s*)?(?:first|second|third|fourth|fifth|[1-5])(?: one| option)?", bare)):
+        explicit = []
+    proposed_actions = list(proposed.actions)
+    actions = explicit if explicit is not None else (
+        proposed_actions if _contains(message, proposed.intent_quote) else [])
+    # Resolve an explicit selection before processing local place updates.
+    # Do not interpret a destination mentioned in a discovery constraint as selection.
+    switch = bool(re.search(r"\b(?:instead|switch|change destination|let.s go with)\b", message, re.I))
+    selection = re.match(r"^([A-Z][\w -]{1,40}?)\s+(?:looks interesting|sounds (?:good|great))\b", message)
+    if selection and Capability.DISCOVERY not in actions:
+        selected = _candidate_place(state, selection[1], state.context, True)
+        if selected is None:
+            selected = (selection[1].strip(), exact_country_name(selection[1]))
+        if not state.context.destination or switch:
+            data["destination"], data["destination_country"] = selected
+            data["base_city"] = None
+            data["places_of_interest"] = []
+            applied.append("destination (explicit selection)")
+    # A new research request takes precedence over unrelated pending work.
+    # The country can be inferred after a new place is selected, so apply
+    # destination before its country, regardless of model output order.
+    for update in sorted(proposed.updates, key=lambda u: (
+            0 if u.field == ContextField.DESTINATION else
+            2 if u.field == ContextField.DESTINATION_COUNTRY else 1)):
+        field = update.field.value
+        try:
+            if not _contains(message, update.quote):
+                raise ValueError("quote absent from latest message")
+            if field == "origin" and Capability.TRANSPORT in actions and state.context.origin and not re.search(r"\b(?:trip|vacation|holiday)\b", update.quote, re.I):
+                raise ValueError("local route does not change trip origin")
+            if field == "destination" and not switch and not update.clear and data["destination"]:
+                # A hotel/route city is a local scope, not a replacement trip.
+                if Capability.HOTEL in actions and _norm(update.values[0] if update.values else "") != _norm(data["destination"]):
+                    field = "base_city"
+                    update = update.model_copy(update={"field": ContextField.BASE_CITY})
+                elif Capability.TRANSPORT in actions and re.search(r"\b(?:drive|driving|day trip|excursion|local)\b", message, re.I) and _norm(update.values[0] if update.values else "") != _norm(data["destination"]):
+                    if selection and _norm(update.values[0] if update.values else "") == _norm(selection[1]):
+                        continue
+                    field = "places_of_interest"
+                    update = update.model_copy(update={"field": ContextField.PLACES_OF_INTEREST})
+            value = _value(update, current_date, {p.required_field for p in state.pending_actions})
+            if (field == "destination_country" and value and data["destination_country"]
+                    and not switch and (Capability.HOTEL in actions or Capability.TRANSPORT in actions)
+                    and normalize_country(value) != normalize_country(data["destination_country"])):
+                raise ValueError("local research does not change selected trip country")
+            if field == "destination" and value and state.context.destination and value != state.context.destination:
+                transport = state.reports.get("transport")
+                if (Capability.HOTEL in actions and transport and hasattr(transport, "regional_journeys")
+                    and any(_norm(value) in {_norm(j.origin), _norm(j.destination)} for j in transport.regional_journeys)
+                    and not re.search(r"\b(?:instead|switch|change destination)\b", message, re.I)):
+                    # Hotel task receives the exact requested city in the latest message.
+                    # Merely asking about a stop on the researched route is not a trip switch.
+                    continue
+            from copy import deepcopy
+            trial = deepcopy(data)
+            path = _path(field)
+            if field in _LISTS and not update.clear and not re.search(r"\b(?:only|instead|replace|not anymore|change to)\b", update.quote, re.I):
+                old_values = trial[path[0]] if len(path) == 1 else (trial[path[0]] or {}).get(field)
+                value = list(dict.fromkeys((old_values or []) + value))
+            if len(path) == 1:
+                trial[field] = value
+            else:
+                group = trial[path[0]] or {}
+                group[field] = value
+                if path[0] == "travellers" and field == "children_count" and value is not None:
+                    if group.get("children_ages") is not None and len(group["children_ages"]) > value:
+                        group["children_ages"] = None
+                if group.get("children_ages") is not None and path[0] == "travellers" and field == "children_ages":
+                    if group.get("children_count") is not None and len(group["children_ages"]) > group["children_count"]:
+                        group["children_count"] = None
+                trial[path[0]] = group
+            if field == "destination" and value != data["destination"]:
+                trial["destination_country"] = exact_country_name(value)
+                trial["base_city"] = None
+                trial["places_of_interest"] = []
+                for candidate in state.discoveries:
+                    if value and _norm(value) in {_norm(candidate.country), _norm(candidate.city_or_region),
+                                                   _norm(candidate.city_or_region.split(" & ")[0])}:
+                        trial["destination_country"] = candidate.country
+                        break
+            checked = TripContext.model_validate(trial)
+            data = checked.model_dump(mode="python")
+            applied.append(field)
+        except (ValueError, InvalidOperation, ValidationError) as exc:
+            rejected.append({"field": field, "reason": type(exc).__name__})
+    ctx = TripContext.model_validate(data)
+
+    # Recover the recurring "five-day vacation from Dubai" omission only in
+    # explicit trip setup, not arbitrary regional journeys.
+    trip_origin = re.search(r"\b(?:vacation|holiday|trip)\b.{0,40}?\bfrom\s+([A-Z][\w -]{1,40}?)(?=\s+(?:to|for|with|in|during|on)\b|[,.!?]|$)", message, re.I)
+    if trip_origin and not ctx.origin and Capability.TRANSPORT not in actions:
+        ctx.origin = trip_origin[1].strip()
+        applied.append("origin (explicit phrase)")
+    if explicit == [] and re.search(r"\b(?:trip|holiday|vacation)\b", message, re.I):
+        if ctx.duration_days is None:
+            duration = re.search(r"\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)[ -]+days?\b", message, re.I)
+            if duration:
+                raw = duration[1].lower()
+                number = int(raw) if raw.isdigit() else _WORD_NUMBERS[raw]
+                if 1 <= number <= 90:
+                    ctx.duration_days = number
+                    applied.append("duration_days (explicit phrase)")
+        if ctx.preferences.travel_style is None and re.search(r"\bfamily\s+(?:trip|holiday|vacation)\b", message, re.I):
+            ctx.preferences.travel_style = "family"
+            applied.append("travel_style (explicit phrase)")
+    # Narrow, unit-anchored recovery for commonly omitted explicit values.
+    # Never infer missing data from family style, nationality or prior assistant text.
+    _recover_explicit(ctx, message, actions, applied)
+    if not ctx.origin and any(p.required_field == "origin" for p in state.pending_actions):
+        if re.fullmatch(r"[A-Za-z][A-Za-z .'-]{1,39}", message.strip()) and not re.search(r"\b(?:yes|no|thanks|hello|hi|not sure|hotel|visa|flight|plan)\b", message, re.I):
+            if explicit is None and len(message.split()) <= 3:
+                ctx.origin = message.strip()
+                applied.append("origin (pending answer)")
+    if not ctx.destination and ctx.destination_country and Capability.DISCOVERY not in actions:
+        ctx.destination = ctx.destination_country
+    if not ctx.destination or re.search(r"\b(?:instead|switch|change destination|let.s go with)\b", message, re.I):
+        if Capability.DISCOVERY not in actions:
+            place = _candidate_place(state, message, ctx)
+            if place:
+                city, country = place
+                if ctx.destination and switch:
+                    ctx.base_city = None
+                    ctx.places_of_interest = []
+                ctx.destination = city
+                ctx.destination_country = country
+                applied.append("destination (candidate/selection)")
+    if ctx.destination and not ctx.destination_country:
+        # When the city/country appears in the validated candidate pool, use
+        # that relation even if only the city was explicitly stated.
+        for candidate in state.discoveries:
+            if _norm(ctx.destination) in {_norm(candidate.country), _norm(candidate.city_or_region),
+                                         _norm(candidate.city_or_region.split(" & ")[0])}:
+                ctx.destination_country = candidate.country
+                break
+    if ctx.base_city and not ctx.destination:
+        ctx.destination = ctx.base_city
+    if ctx.destination and not ctx.destination_country:
+        ctx.destination_country = exact_country_name(ctx.destination)
+        if not ctx.destination_country:
+            for candidate in state.discoveries:
+                if _norm(ctx.destination) == _norm(candidate.city_or_region.split(" & ")[0]):
+                    ctx.destination_country = candidate.country
+                    break
+    if ctx.destination and not ctx.base_city:
+        for candidate in state.discoveries:
+            city = candidate.city_or_region.split(" & ")[0].strip()
+            if _norm(ctx.destination) == _norm(city):
+                ctx.base_city = city
+                break
+    if re.search(r"\b(?:exclude|excluding|avoid|no)\b.{0,20}\bgcc\b", message, re.I):
+        ctx.constraints.excluded_countries = excluded_countries(ctx.constraints.excluded_countries + ["GCC"])
+    if re.search(r"\bnon[ -]?stop\b.{0,12}\bflight|\bdirect flights? only\b|\bnon[ -]?stop only\b", message, re.I):
+        if not re.search(r"\b(?:not|no need|connections ok|allow connections)\b", message, re.I):
+            ctx.constraints.direct_flights_only = True
+
+    # Context may have explicit changes but no new research; never resurrect
+    # pending work just because some unrelated fact was supplied.
+    resumed = []
+    answer_like = not explicit and not re.search(
+        r"\?|\b(?:suggest|recommend|find|compare|show|create|what|how|can|could|instead)\b", message, re.I)
+    if state.pending_actions and not explicit and (not actions or answer_like):
+        for pending in state.pending_actions:
+            field = pending.required_field
+            changed = getattr(ctx, field, None) != getattr(state.context, field, None)
+            if field == "constraints":
+                changed = bool(ctx.destination_country and
+                               normalize_country(ctx.destination_country) not in excluded_keys(ctx.constraints.excluded_countries))
+            if changed and getattr(ctx, field, None) and (answer_like or proposed.resume_pending):
+                resumed.append(pending)
+        if resumed:
+            actions = list(dict.fromkeys(p.action for p in resumed))
+    reply = proposed.reply
+    followup = proposed.follow_up_question or None
+    if not actions:
+        if ctx.destination != state.context.destination and ctx.destination:
+            reply = f"We can explore {ctx.destination}."
+            followup = None
+        elif trip_origin and ctx.origin and not ctx.destination and explicit == []:
+            reply = f"I can help plan your trip from {ctx.origin}."
+            followup = "Do you have a destination in mind, or would you like recommendations?"
+        elif followup:
+            if ((ctx.origin and re.search(r"where (?:are|will) you (?:be )?travell?ing from|your origin|departure city", followup, re.I))
+                or (ctx.destination and re.search(r"which destination|what destination", followup, re.I))
+                or (ctx.passport_nationalities and re.search(r"passport nationality|passport nationalities", followup, re.I))):
+                followup = None
+    decision = TurnDecision(context=ctx, actions=actions,
+        candidate_limit=resumed[0].candidate_limit if resumed else proposed.candidate_limit,
+        reply=reply, follow_up_question=followup)
+    return decision, resumed, {
+        "proposed_actions": [a.value for a in proposed_actions],
+        "requested_actions": [a.value for a in actions],
+        "applied_fields": list(dict.fromkeys(applied)),
+        "rejected_updates": rejected,
+        "resumed_actions": [p.action.value for p in resumed],
+        "intent_guard_used": explicit is not None,
+    }

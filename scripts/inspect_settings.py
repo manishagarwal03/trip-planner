@@ -28,6 +28,8 @@ def main() -> None:
         "gemini",
         "groq",
         "openrouter",
+        "tavily",
+        "google_maps",
     ]:
         try:
             settings.get_api_key(provider)

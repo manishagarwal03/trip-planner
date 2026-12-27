@@ -113,7 +113,7 @@ def create_primary_transportation_task(
 
         - All transportation information is provisional.
 
-        - No live transportation providers are available.
+        - No live booking/inventory provider is available.
 
         - Do not claim verified schedules, availability,
           fares or regulatory information.

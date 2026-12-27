@@ -318,6 +318,8 @@ def validate_transportation(
     candidates: list[DestinationCandidate],
     transportation: PrimaryTransportationResult,
     shortlist_size: int = 3,
+    *,
+    require_evidence: bool = False,
 ) -> TransportationValidationResult:
 
     if shortlist_size < 1:
@@ -377,9 +379,24 @@ def validate_transportation(
             reverse=True,
         )
 
+        supported = [item for item in evaluated_options if (
+            not require_evidence or (
+                bool(item.option.evidence_ids)
+                and (item.option.mode != TransportationMode.FLIGHT or (
+                    (request.constraints.max_flight_hours is None or (
+                        item.option.estimated_max_flight_segment_hours is not None
+                        and bool(item.option.flight_duration_evidence_ids)
+                    ))
+                    and (not request.constraints.direct_flights_only or (
+                        item.option.nonstop is not None
+                        and bool(item.option.nonstop_evidence_ids)
+                    ))
+                ))
+            )
+        )]
         promising_options = [
             option
-            for option in evaluated_options
+            for option in supported
             if not option_has_conflict(option)
         ]
 
@@ -400,6 +417,9 @@ def validate_transportation(
                 f"for {assessment.city_or_region}."
             )
 
+        elif not eligible and require_evidence and not supported:
+            warnings.append(f"{assessment.city_or_region}: insufficient retrieved evidence for eligibility.")
+
         elif not eligible:
 
             warnings.append(
@@ -415,6 +435,11 @@ def validate_transportation(
                 evaluated_options=evaluated_options,
                 provisional_score=best_score,
                 shortlist_eligible=eligible,
+                evidence_status=(
+                    "not_assessed" if not require_evidence else
+                    "provisionally_eligible" if eligible else
+                    "estimated_conflict" if supported else "insufficient_evidence"
+                ),
             )
         )
 

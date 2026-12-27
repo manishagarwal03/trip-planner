@@ -13,6 +13,9 @@ from trip_planner.crews.travel_research import (
     create_local_transportation_crew,
 )
 from trip_planner.models.discovery import DestinationDiscoveryResult
+from trip_planner.models.research import TravelResearchPolicy
+from trip_planner.services.research import ResearchSession
+from trip_planner.services.research_validation import (sanitize_discovery, sanitize_primary, sanitize_local)
 from trip_planner.models.transportation import (
     EvaluatedDestination,
     LocalTransportationResult,
@@ -40,6 +43,7 @@ from trip_planner.services.transportation_validation import (
 )
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
+
 
 class TravelResearchState(BaseModel):
     """Business data shared across the travel research workflow."""
@@ -145,6 +149,7 @@ class TravelResearchFlow(Flow[TravelResearchState]):
         shortlist_size: int = 3,
         max_options_per_destination: int = 2,
         verbose: bool = False,
+        research_policy: TravelResearchPolicy | None = None,
     ):
         if min(max_candidates, shortlist_size, max_options_per_destination) < 1:
             raise ValueError("Candidate, shortlist and option limits must be positive")
@@ -155,6 +160,8 @@ class TravelResearchFlow(Flow[TravelResearchState]):
         self._shortlist_size = shortlist_size
         self._max_options_per_destination = max_options_per_destination
         self._verbose = verbose
+        self._research_policy = research_policy
+        self._evidence = []
 
     @property
     def request(self) -> TripRequest:
@@ -213,6 +220,98 @@ class TravelResearchFlow(Flow[TravelResearchState]):
 
         return result.pydantic
 
+    def _researched(self, stage, scope, budget, factory, task_input, output_model, **kwargs):
+        session = ResearchSession(stage, scope, budget)
+        before = len(self.state.metrics)
+        started = perf_counter()
+        try:
+            crew = factory(agent=self._agent, verbose=self._verbose, session=session, **kwargs)
+            result = self._execute_crew(stage, crew, task_input, output_model)
+        finally:
+            self._evidence.extend(session.evidence.values())
+            if len(self.state.metrics) == before:
+                self.state.metrics.append({
+                    "stage": stage, "elapsed_seconds": round(perf_counter() - started, 3),
+                    "token_usage": {}, "reported_token_usage": {}, "failed": True,
+                })
+            self.state.metrics[-1].update(session.metrics())
+        return result, session
+
+    def _discover_with_tools(self, previously_considered=None):
+        result, session = self._researched(
+            "destination_discovery", "candidate pool", self._research_policy.discovery,
+            create_destination_discovery_crew,
+            DestinationDiscoveryInput(trip_request=self.request,
+                previously_considered=previously_considered or []),
+            DestinationDiscoveryResult, max_candidates=self._max_candidates,
+        )
+        result = sanitize_discovery(result, session)
+        if not session.evidence:
+            result.limitations.append("Discovery retrieved no usable web evidence; candidates require separate primary research.")
+        return result
+
+    def _primary_with_tools(self, candidates):
+        result = PrimaryTransportationResult()
+        for candidate in candidates:
+            label = f"{candidate.city_or_region}, {candidate.country}"
+            try:
+                partial, session = self._researched(
+                    "primary_transportation", label, self._research_policy.primary,
+                    create_primary_transportation_crew,
+                    PrimaryTransportationInput(trip_request=self.request, candidates=[candidate],
+                        research_notes=_research_notes(self.research.discovery)),
+                    PrimaryTransportationResult,
+                    max_options_per_destination=self._max_options_per_destination,
+                )
+                partial = sanitize_primary(partial, session, self._max_options_per_destination)
+                key = destination_key(candidate.city_or_region, candidate.country)
+                matches = [a for a in partial.assessments
+                           if destination_key(a.city_or_region, a.country) == key]
+                if len(matches) != len(partial.assessments) or len(matches) > 1:
+                    self.research.warnings.append(f"{label}: unexpected or duplicate primary assessments ignored.")
+                result.assessments.extend(matches[:1])
+                for field in ("assumptions", "limitations", "unresolved_requirements"):
+                    setattr(result, field, merge_unique(getattr(result, field), getattr(partial, field)))
+            except Exception as exc:
+                self.research.warnings.append(f"{label}: primary research failed ({type(exc).__name__}).")
+        return result
+
+    def _replenish(self, primary):
+        research = self.research
+        policy = self._research_policy
+        for _ in range(1, policy.max_discovery_rounds):
+            candidates = [context.candidate for context in research.destinations]
+            validation = validate_transportation(self.request, candidates, primary,
+                self._shortlist_size, require_evidence=True)
+            if len(validation.shortlisted_destinations) >= self._shortlist_size or self.request.destination:
+                break
+            seen = [f"{c.city_or_region}, {c.country}" for c in research.discovery.candidates]
+            try:
+                more = self._discover_with_tools(seen)
+            except Exception as exc:
+                research.warnings.append(f"Replenishment failed ({type(exc).__name__}).")
+                break
+            new_validation = validate_candidates(self.request, more, self._max_candidates)
+            combined = validate_candidates(self.request, DestinationDiscoveryResult(
+                candidates=candidates + new_validation.accepted_candidates,
+            ), max_candidates=len(candidates) + self._max_candidates)
+            additions = combined.accepted_candidates[len(candidates):]
+            research.candidate_validation.accepted_candidates = combined.accepted_candidates
+            research.candidate_validation.rejected_candidates.extend(new_validation.rejected_candidates)
+            research.candidate_validation.rejected_candidates.extend(combined.rejected_candidates)
+            research.discovery.candidates.extend(more.candidates)
+            for field in ("assumptions", "limitations", "unresolved_requirements"):
+                setattr(research.discovery, field, merge_unique(getattr(research.discovery, field), getattr(more, field)))
+            research.unresolved_requirements = merge_unique(research.unresolved_requirements, more.unresolved_requirements)
+            research.destinations.extend(DestinationResearchContext(candidate=c) for c in additions)
+            if not additions:
+                break
+            extra = self._primary_with_tools(additions)
+            primary.assessments.extend(extra.assessments)
+            for field in ("assumptions", "limitations", "unresolved_requirements"):
+                setattr(primary, field, merge_unique(getattr(primary, field), getattr(extra, field)))
+        return primary
+
     @start()
     def discover_destinations(self) -> None:
         if self.state.result is not None:
@@ -221,17 +320,20 @@ class TravelResearchFlow(Flow[TravelResearchState]):
         request = self.request
 
         print("\nSTAGE 1: DESTINATION DISCOVERY")
-        crew = create_destination_discovery_crew(
-            agent=self._agent,
-            max_candidates=self._max_candidates,
-            verbose=self._verbose,
-        )
-        discovery = self._execute_crew(
-            name="destination_discovery",
-            crew=crew,
-            task_input=DestinationDiscoveryInput(trip_request=request),
-            output_model=DestinationDiscoveryResult,
-        )
+        if self._research_policy is not None:
+            discovery = self._discover_with_tools()
+        else:
+            crew = create_destination_discovery_crew(
+                agent=self._agent,
+                max_candidates=self._max_candidates,
+                verbose=self._verbose,
+            )
+            discovery = self._execute_crew(
+                name="destination_discovery",
+                crew=crew,
+                task_input=DestinationDiscoveryInput(trip_request=request),
+                output_model=DestinationDiscoveryResult,
+            )
 
         # Apply deterministic rules before another LLM sees the candidates.
         validation = validate_candidates(
@@ -256,7 +358,7 @@ class TravelResearchFlow(Flow[TravelResearchState]):
 
         print(f"Generated candidates: {validation.total_candidates}")
         print(f"Accepted candidates: {validation.accepted_count}")
-        if not self.research.destinations:
+        if not self.research.destinations and self._research_policy is None:
             self.research.warnings.append(
                 "No eligible destination candidates. "
                 "Transportation research was skipped."
@@ -265,29 +367,34 @@ class TravelResearchFlow(Flow[TravelResearchState]):
     @listen(discover_destinations)
     def research_primary_transportation(self) -> None:
         research = self.research
-        if not research.destinations:
+        if not research.destinations and self._research_policy is None:
             return
 
         print("\nSTAGE 2: PRIMARY TRANSPORTATION")
         candidates = [context.candidate for context in research.destinations]
-        task_input = PrimaryTransportationInput(
-            trip_request=self.request,
-            candidates=candidates,
-            research_notes=_research_notes(research.discovery),
-        )
+        if self._research_policy is not None:
+            primary = self._primary_with_tools(candidates)
+            primary = self._replenish(primary)
+            candidates = [context.candidate for context in research.destinations]
+        else:
+            task_input = PrimaryTransportationInput(
+                trip_request=self.request,
+                candidates=candidates,
+                research_notes=_research_notes(research.discovery),
+            )
 
-        crew = create_primary_transportation_crew(
-            agent=self._agent,
-            max_options_per_destination=self._max_options_per_destination,
-            verbose=self._verbose,
-        )
+            crew = create_primary_transportation_crew(
+                agent=self._agent,
+                max_options_per_destination=self._max_options_per_destination,
+                verbose=self._verbose,
+            )
 
-        primary = self._execute_crew(
-            name="primary_transportation",
-            crew=crew,
-            task_input=task_input,
-            output_model=PrimaryTransportationResult,
-        )
+            primary = self._execute_crew(
+                name="primary_transportation",
+                crew=crew,
+                task_input=task_input,
+                output_model=PrimaryTransportationResult,
+            )
         research.primary_transportation = primary
         research.unresolved_requirements = merge_unique(
             research.unresolved_requirements, primary.unresolved_requirements
@@ -298,6 +405,7 @@ class TravelResearchFlow(Flow[TravelResearchState]):
             candidates=candidates,
             transportation=primary,
             shortlist_size=self._shortlist_size,
+            require_evidence=self._research_policy is not None,
         )
         research.transportation_validation = validation
         research.warnings.extend(validation.warnings)
@@ -320,6 +428,10 @@ class TravelResearchFlow(Flow[TravelResearchState]):
 
         self.state.completed_stages.append("transportation_validation")
         print(f"Shortlisted destinations: {len(shortlisted_keys)}")
+        if self._research_policy is not None and len(shortlisted_keys) < self._shortlist_size:
+            research.warnings.append(
+                f"Requested {self._shortlist_size} destinations; found {len(shortlisted_keys)} provisionally eligible within research limits."
+            )
         if not shortlisted_keys:
             research.warnings.append(
                 "No promising transportation options were identified. "
@@ -361,16 +473,39 @@ class TravelResearchFlow(Flow[TravelResearchState]):
             ),
         )
 
-        crew = create_local_transportation_crew(
-            agent=self._agent,
-            verbose=self._verbose,
-        )
-        local = self._execute_crew(
-            name="local_transportation",
-            crew=crew,
-            task_input=task_input,
-            output_model=LocalTransportationResult,
-        )
+        if self._research_policy is not None:
+            local = LocalTransportationResult()
+            for candidate in task_input.destinations:
+                label = f"{candidate.candidate.city_or_region}, {candidate.candidate.country}"
+                try:
+                    partial, session = self._researched(
+                        "local_transportation", label, self._research_policy.local,
+                        create_local_transportation_crew,
+                        task_input.model_copy(update={"destinations": [candidate]}),
+                        LocalTransportationResult,
+                    )
+                    partial = sanitize_local(partial, session)
+                    key = destination_key(candidate.candidate.city_or_region, candidate.candidate.country)
+                    matches = [a for a in partial.assessments
+                               if destination_key(a.city_or_region, a.country) == key]
+                    if len(matches) != len(partial.assessments) or len(matches) > 1:
+                        research.warnings.append(f"{label}: unexpected or duplicate local assessments ignored.")
+                    local.assessments.extend(matches[:1])
+                    for field in ("assumptions", "limitations", "unresolved_requirements"):
+                        setattr(local, field, merge_unique(getattr(local, field), getattr(partial, field)))
+                except Exception as exc:
+                    research.warnings.append(f"{label}: local research failed ({type(exc).__name__}).")
+        else:
+            crew = create_local_transportation_crew(
+                agent=self._agent,
+                verbose=self._verbose,
+            )
+            local = self._execute_crew(
+                name="local_transportation",
+                crew=crew,
+                task_input=task_input,
+                output_model=LocalTransportationResult,
+            )
 
         local, warnings = validate_local_assessments(
             result=local,
@@ -390,6 +525,7 @@ class TravelResearchFlow(Flow[TravelResearchState]):
 
     @listen(research_local_transportation)
     def finalize(self) -> TravelResearchResult:
+        self.research.evidence = self._evidence
         self.research.warnings = merge_unique(self.research.warnings)
         self.state.completed_stages.append("finalization")
         return self.research
