@@ -9,6 +9,8 @@ from trip_planner.llm import LLMOverrides
 from trip_planner.models.research import ResearchBudget
 from trip_planner.services.research import ResearchSession
 from trip_planner.tools.research import research_tools
+from trip_planner.tools.live_research import build_live_tools
+from trip_planner.services.research_contract import instructions
 
 
 CONSERVATIVE = """
@@ -83,6 +85,22 @@ class ResearchTask(BaseTask):
             + f"\nCall ceilings: search={budget.search_calls}, "
               f"extract={budget.extract_calls}, maps={budget.maps_calls}."
         )
+        description += instructions(sorted(session.recovery_allowed) if session.recovery_allowed is not None else session.required_research)
+        if session.required_research:
+            description += "\nIf research_retry_hint is supplied, it is application-generated. Correct only that missing work. The research_draft is an unverified previous attempt, not new evidence. Use only evidence actually retrieved in this task."
+        live_tools = build_live_tools(session.live)
+        if live_tools:
+            description += (
+                "\nLIVE TOOL RULES: Use required tools as directed by the research contract; otherwise use optional tools only if materially relevant. "
+                "Use public locations; do not send personal data. Respect the latest request. "
+                "Do not invent information. Cite returned evidence IDs; never invent source links. "
+                "Distinguish place summary claims from confirmed amenities. Do not copy fare snapshots "
+                "into structured flight cost or duration fields: give qualitative comparisons in findings "
+                "with the snapshot evidence ID; the application displays exact options and limitations. "
+                "Do not claim matrix optimisation. Do not repeat whole Maps summaries; use the complete "
+                "source list supplied with the grounded response. User-visible source links are appended "
+                "by the application. Failure or missing prerequisites: explain, do not guess or retry. "
+                f"Per-task live call ceilings: {', '.join(f'{k}={v}' for k, v in session.live.limits.items())}.")
         return Task(name=cls.name, description=description,
                     expected_output=cls.expected_output, agent=agent,
-                    tools=research_tools(session), output_pydantic=cls.output_model)
+                    tools=research_tools(session) + live_tools, output_pydantic=cls.output_model)

@@ -13,7 +13,6 @@ from trip_planner.services.web_search import (
     search_web,
 )
 
-
 class TestWebSearchService(unittest.TestCase):
     def test_query_validation(self):
         for query, count in [(" ", 3), ("roads", 0), ("roads", 6)]:
@@ -41,6 +40,16 @@ class TestWebSearchService(unittest.TestCase):
         self.assertEqual(body["max_results"], 2)
         self.assertFalse(body["include_answer"])
         self.assertFalse(body["include_raw_content"])
+        self.assertNotIn("include_domains", body)
+
+    @patch("trip_planner.services.web_search.get_settings")
+    @patch("trip_planner.services.web_search.urlopen")
+    def test_search_with_reviewed_domains(self, open_mock, settings_mock):
+        settings_mock.return_value = Settings(tavily_api_key="fake-key")
+        open_mock.return_value = io.BytesIO(b'{"results": []}')
+        search_web("visa", include_domains=("mfa.gov.ge", "geoconsul.gov.ge"))
+        body = json.loads(open_mock.call_args.args[0].data)
+        self.assertEqual(body["include_domains"], ["mfa.gov.ge", "geoconsul.gov.ge"])
 
     @patch("trip_planner.services.web_search.get_settings")
     @patch("trip_planner.services.web_search.urlopen")

@@ -6,10 +6,12 @@ from trip_planner.models.research import ResearchBudget, ResearchEvidence
 
 
 class ResearchSession:
-    def __init__(self, stage: str, scope: str, budget: ResearchBudget):
+    def __init__(self, stage: str, scope: str, budget: ResearchBudget, *,
+                 visa_country: str | None = None):
         self.stage = stage
         self.scope = scope
         self.budget = budget
+        self.visa_country = visa_country
         self.calls = Counter()
         self.denied = Counter()
         self.failures = Counter()
@@ -17,6 +19,11 @@ class ResearchSession:
         self.discovered_urls: set[str] = set()
         self.map_routes: dict[str, dict] = {}
         self._prefix = uuid4().hex[:12]
+        self.required_research = ()
+        self.recovery_allowed = None
+        self.recovery_calls = Counter()
+        self.web_tool_events = []
+        self.live = None  # Optional task-scoped agent tool session (3.3F).
 
     def __deepcopy__(self, memo):
         # CrewAI/Pydantic may copy tool objects. Copies must share the
@@ -25,10 +32,12 @@ class ResearchSession:
 
     def reserve(self, kind: str) -> bool:
         limit = getattr(self.budget, f"{kind}_calls")
-        if self.calls[kind] >= limit:
+        if (self.recovery_allowed is not None and (kind not in self.recovery_allowed or self.recovery_calls[kind])) or self.calls[kind] >= limit:
             self.denied[kind] += 1
             return False
         self.calls[kind] += 1
+        if self.recovery_allowed is not None:
+            self.recovery_calls[kind] += 1
         return True
 
     def record(self, kind: str, data: dict) -> dict:
@@ -83,4 +92,5 @@ class ResearchSession:
             "tool_failures": dict(self.failures),
             "tool_denied": dict(self.denied),
             "evidence_count": len(self.evidence),
+            "web_tool_events": list(self.web_tool_events),
         }

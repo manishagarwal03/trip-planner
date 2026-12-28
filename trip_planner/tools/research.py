@@ -1,5 +1,6 @@
 """Task-scoped adapters around the existing standalone CrewAI tools."""
 import json
+from time import perf_counter
 
 from pydantic import PrivateAttr
 
@@ -7,14 +8,28 @@ from trip_planner.services.research import ResearchSession
 from trip_planner.tools.web_search import WebSearchTool
 from trip_planner.tools.web_extract import WebExtractTool
 from trip_planner.tools.maps_route import MapsRouteTool
+from trip_planner.services.visa_authority import authority_domains, official_entry_source
+from trip_planner.services.web_search import search_web, WebSearchError
+from pydantic import ValidationError
 
 
 def _error(message):
     return json.dumps({"status": "error", "error": message})
 
 
-def _record_web(session: ResearchSession, kind: str, output: str) -> str:
+def _web_event(session, kind, outcome, started=None, code=None):
+    event = {"tool": kind, "outcome": outcome,
+             "provider_elapsed_seconds": round(perf_counter() - started, 3) if started is not None else 0.0}
+    if code:
+        event["code"] = code
+    session.web_tool_events.append(event)
+
+
+def _record_web(session: ResearchSession, kind: str, output: str, started=None) -> str:
     data = session.record(kind, json.loads(output))
+    usable = any(item.get("evidence_id") for item in data.get("results", []))
+    status = "ok" if usable else "failed" if data.get("status") == "error" else "empty"
+    _web_event(session, kind, status, started, "no_usable_evidence" if not usable else None)
     limit = getattr(session.budget, f"{kind}_content_chars")
     if limit is not None:
         for item in data.get("results", []):
@@ -38,9 +53,27 @@ class ResearchSearchTool(ResearchToolCopyMixin, WebSearchTool):
 
     def _run(self, query: str, max_results: int = 3) -> str:
         if not self._session.reserve("search"):
+            _web_event(self._session, "search", "denied", code="budget_or_disabled")
             return _error("Search budget exhausted. Use retrieved evidence.")
-        output = super()._run(query, min(max_results, self._session.budget.search_results))
-        return _record_web(self._session, "search", output)
+        limit = min(max_results, self._session.budget.search_results)
+        started = perf_counter()
+        if self._session.stage == "chat_visa":
+            domains = authority_domains(self._session.visa_country)
+            if not domains:
+                self._session.failures["search"] += 1
+                _web_event(self._session, "search", "denied", code="budget_or_disabled")
+                return _error("No reviewed destination authority. Eligibility remains unresolved.")
+            try:
+                result = search_web(query, limit, include_domains=domains)
+                data = result.model_dump(mode="json")
+                data["results"] = [item for item in data["results"]
+                                   if official_entry_source(item["url"], self._session.visa_country)]
+                output = json.dumps({"status": "ok", **data})
+            except (WebSearchError, ValidationError):
+                output = _error("Official-source search failed.")
+        else:
+            output = super()._run(query, limit)
+        return _record_web(self._session, "search", output, started)
 
 
 class ResearchExtractTool(ResearchToolCopyMixin, WebExtractTool):
@@ -48,13 +81,26 @@ class ResearchExtractTool(ResearchToolCopyMixin, WebExtractTool):
 
     def _run(self, urls: list[str], query: str = "") -> str:
         if not self._session.reserve("extract"):
+            _web_event(self._session, "extract", "denied", code="budget_or_disabled")
             return _error("Extraction budget exhausted.")
         if not urls or any(url not in self._session.discovered_urls for url in urls):
             self._session.denied["extract"] += 1
+            _web_event(self._session, "extract", "invalid_arguments", code="invalid_arguments")
             return _error("Use exact URLs retrieved by web_search in this task.")
+        if self._session.stage == "chat_visa" and any(
+                not official_entry_source(url, self._session.visa_country) for url in urls):
+            self._session.denied["extract"] += 1
+            _web_event(self._session, "extract", "invalid_arguments", code="invalid_arguments")
+            return _error("Only reviewed destination authority URLs are permitted.")
+        started = perf_counter()
         output = super()._run(urls, query)
-        return _record_web(self._session, "extract", output)
-
+        if self._session.stage == "chat_visa":
+            data = json.loads(output)
+            if "results" in data:
+                data["results"] = [item for item in data["results"]
+                                   if official_entry_source(item.get("url"), self._session.visa_country)]
+            output = json.dumps(data)
+        return _record_web(self._session, "extract", output, started)
 
 class ResearchMapsTool(ResearchToolCopyMixin, MapsRouteTool):
     _session: ResearchSession = PrivateAttr()
@@ -73,7 +119,8 @@ def research_tools(session: ResearchSession):
         ("extract", ResearchExtractTool),
         ("maps", ResearchMapsTool),
     ):
-        if getattr(session.budget, f"{kind}_calls"):
+        if (getattr(session.budget, f"{kind}_calls")
+                and (session.recovery_allowed is None or kind in session.recovery_allowed)):
             tool = cls()
             tool._session = session
             tools.append(tool)

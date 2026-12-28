@@ -5,6 +5,8 @@ import json
 from trip_planner.flows.conversation import TripConversation
 from trip_planner.llm import LLMOverrides
 from trip_planner.services.conversation_runtime import ConversationRuntime
+from trip_planner.services.direct_lookup import DirectLookupSession, HELP
+from trip_planner.services.live_research import LiveToolPolicy
 
 
 def main():
@@ -21,9 +23,24 @@ def main():
     parser.add_argument("--max-tokens", type=int, default=8192)
     parser.add_argument("--max-iter", type=int, default=6)
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--flight-call-limit", type=int, choices=range(10), default=0,
+                        help="Combined direct and specialist FlightAPI attempts per session; default disabled")
+    parser.add_argument("--maps-call-limit", type=int, default=5)
+    parser.add_argument("--agent-maps", action="store_true")
+    parser.add_argument("--agent-flights", action="store_true")
+    parser.add_argument("--confirm-no-model-training", action="store_true")
+    parser.add_argument("--confirm-paid-flight-subscription", action="store_true")
     args = parser.parse_args()
     if args.max_iter < 1 or args.max_tokens < 1 or args.router_max_tokens < 1:
         parser.error("max-iter and max-tokens must be positive")
+    try:
+        policy = LiveToolPolicy(args.agent_maps, args.agent_flights,
+                                args.confirm_no_model_training, args.confirm_paid_flight_subscription)
+        lookups = DirectLookupSession(flight_limit=args.flight_call_limit, maps_limit=args.maps_call_limit)
+        if args.agent_flights and not args.flight_call_limit:
+            raise ValueError("--agent-flights requires a positive --flight-call-limit")
+    except ValueError as exc:
+        parser.error(str(exc))
     router_provider = args.router_provider or args.provider
     router_model = args.router_model or (args.model if router_provider == args.provider else None)
     router_overrides = LLMOverrides(provider=router_provider, model=router_model,
@@ -32,10 +49,10 @@ def main():
                                               max_tokens=args.max_tokens, temperature=0.2),
                                   verbose=args.verbose, max_iter=args.max_iter,
                                   router_overrides=router_overrides)
-    chat = TripConversation(runtime)
+    chat = TripConversation(runtime, direct_lookups=lookups, live_policy=policy)
     last = None
     print("Trip Planner: Tell me about the trip you're considering.")
-    print("Commands: /state, /reports, /pending, /routing, /metrics, /reset, /exit")
+    print("Commands: /state, /reports, /pending, /routing, /metrics, /lookup-help, /lookup-budget, /reset, /exit")
     if args.log_inputs:
         print("Input logging enabled. Do not enter credentials or private document identifiers.")
     while True:
@@ -52,6 +69,12 @@ def main():
             chat.reset()
             last = None
             print("Trip context cleared.")
+            continue
+        if message == "/lookup-help":
+            print(HELP)
+            continue
+        if message == "/lookup-budget":
+            print(json.dumps(chat.direct_lookups.metrics(), indent=2))
             continue
         if message == "/state":
             print(chat.state.context.model_dump_json(indent=2))
@@ -82,6 +105,9 @@ def main():
             print(f"\nTrip Planner: {last.reply}")
             print(f"\n[Turn: {last.metrics[-1]['elapsed_seconds']:.1f}s; "
                   f"capabilities: {', '.join(a.value for a in last.actions) or 'none'}]")
+            if last.routing.get("direct_lookup") or last.routing.get("specialist_live_lookup"):
+                # Keep only diagnostics, not the provider display text.
+                last = last.model_copy(update={"reply": ""})
         except Exception as exc:
             print(f"Unable to complete this turn ({type(exc).__name__}). "
                   "Try again or use --verbose to diagnose.")

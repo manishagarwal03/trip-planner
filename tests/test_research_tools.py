@@ -45,3 +45,32 @@ def test_research_tool_shortens_content_without_losing_provenance():
         assert item["evidence_id"] in session.evidence
         assert item["url"] in session.discovered_urls
     assert search.model_copy(deep=True) is search
+
+
+def test_visa_search_restricts_authority_and_extract_url():
+    from datetime import datetime, timezone
+    from trip_planner.services.web_search import WebSearchResponse
+    official = "https://uae.mfa.gov.ge/en/visa-information"
+    other = "https://example.com/visa"
+    response = WebSearchResponse(query="Georgia entry", retrieved_at=datetime.now(timezone.utc),
+        results=[{"url": url, "content": "fixture", "title": "source"} for url in (official, other)])
+    session = ResearchSession("chat_visa", "Georgia", ResearchBudget(search_calls=2, extract_calls=1),
+                              visa_country="Georgia")
+    search, extract = research_tools(session)
+    with patch("trip_planner.tools.research.search_web", return_value=response) as provider:
+        data = json.loads(search._run("Georgia entry"))
+        assert [item["url"] for item in data["results"]] == [official]
+        assert provider.call_args.kwargs["include_domains"] == ("mfa.gov.ge", "geoconsul.gov.ge")
+    assert other not in session.discovered_urls
+    with patch.object(WebExtractTool, "_run") as provider:
+        assert json.loads(extract._run([other]))["status"] == "error"
+        provider.assert_not_called()
+
+
+def test_visa_unknown_authority_never_searches():
+    session = ResearchSession("chat_visa", "France", ResearchBudget(search_calls=1, extract_calls=0),
+                              visa_country="France")
+    search, = research_tools(session)
+    with patch("trip_planner.tools.research.search_web") as provider:
+        assert json.loads(search._run("France entry"))["status"] == "error"
+        provider.assert_not_called()

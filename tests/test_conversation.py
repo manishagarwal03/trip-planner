@@ -191,7 +191,7 @@ class V32Tests(unittest.TestCase):
         task = RouterInput(context=TripContext(origin="Dubai"), recent_messages=[],
             candidate_names=[], available_reports=[], message="Hi", current_date=TODAY)
         self.assertNotIn("places_of_interest", task.to_crew_inputs()["routing_context"])
-        self.assertIn("Dubai", task.to_crew_inputs()["routing_context"])
+        self.assertIn("Dubai", task.to_crew_inputs()["confirmed_context"])
 
     def test_hotel_renderer_focuses_on_named_properties(self):
         from trip_planner.models.specialist import Finding

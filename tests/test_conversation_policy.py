@@ -227,7 +227,7 @@ class PolicyTests(unittest.TestCase):
         inputs = router.to_crew_inputs()
         self.assertEqual(inputs["latest_message"], "Can I drive?")
         self.assertNotIn("Can I drive?", inputs["routing_context"])
-        self.assertIn("Dubai", inputs["routing_context"])
+        self.assertIn("Dubai", inputs["confirmed_context"])
 
     def test_bare_candidate_selection_does_not_restart_discovery(self):
         dec, _, _ = turn(ConversationState(discoveries=[candidate()]), "Georgia",

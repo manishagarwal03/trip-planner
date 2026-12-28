@@ -1,5 +1,6 @@
 """In-memory conversational state. No database or shared cache required."""
 from datetime import date
+import json
 from enum import StrEnum
 from typing import Annotated
 
@@ -46,6 +47,7 @@ class TripContext(DomainModel):
     places_of_interest: list[str] = Field(default_factory=list)
     itinerary_pace: str | None = None
     start_date: date | None = None
+    return_date: date | None = None
     travel_window: str | None = None
     duration_days: int | None = Field(default=None, ge=1, le=90)
     travellers: PartialTravellerGroup | None = None
@@ -57,6 +59,12 @@ class TripContext(DomainModel):
     accommodation_preferences: list[str] = Field(default_factory=list)
     mobility_preferences: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def valid_date_order(self):
+        if self.start_date and self.return_date and self.return_date < self.start_date:
+            raise ValueError("Return date precedes departure date")
+        return self
 
     @field_validator("travellers", mode="before")
     @classmethod
@@ -75,6 +83,18 @@ class Capability(StrEnum):
     COMPLETE = "complete"
 
 
+class ExecutionType(StrEnum):
+    DIRECT_REPLY = "direct_reply"
+    CLARIFICATION = "clarification"
+    TOOL = "tool"
+    SPECIALIST = "specialist"
+
+
+class ResponseMode(StrEnum):
+    DIRECT_RENDER = "direct_render"
+    LLM_SYNTHESIS = "llm_synthesis"
+
+
 class Message(DomainModel):
     role: str
     text: str
@@ -88,6 +108,7 @@ class ContextField(StrEnum):
     PLACES_OF_INTEREST = "places_of_interest"
     ITINERARY_PACE = "itinerary_pace"
     START_DATE = "start_date"
+    RETURN_DATE = "return_date"
     TRAVEL_WINDOW = "travel_window"
     DURATION = "duration_days"
     ADULTS = "adults"
@@ -139,22 +160,41 @@ class ContextUpdate(DomainModel):
         return value
 
 
-class RouterDecision(DomainModel):
-    """Provider-facing contract: simple JSON shape, strict client-side validation."""
-    updates: list[ContextUpdate] = Field(default_factory=list)
+class IntentFields(DomainModel):
+    """Shared routing fields; new Concierge schema does not contain context updates."""
     actions: list[RouterCapability] = Field(default_factory=list)
     intent_quote: str = ""
     resume_pending: bool = False
     candidate_limit: int = 3
     reply: str = ""
     follow_up_question: str = ""
+    # Flat scalar fields avoid the nested constrained grammar that previously
+    # failed with Gemini. JSON arguments are parsed and typed locally.
+    execution_type: str = ""
+    tool_name: str = ""
+    tool_arguments: str = ""
+    response_mode: str = ""
 
-    @field_validator("updates")
+    @field_validator("execution_type")
     @classmethod
-    def bound_updates(cls, values):
-        if len(values) > 24:
-            raise ValueError("At most 24 context updates")
-        return values
+    def valid_execution(cls, value):
+        if value:
+            ExecutionType(value)
+        return value
+
+    @field_validator("response_mode")
+    @classmethod
+    def valid_response_mode(cls, value):
+        if value:
+            ResponseMode(value)
+        return value
+
+    @field_validator("tool_arguments")
+    @classmethod
+    def bound_tool_arguments(cls, value):
+        if len(value) > 3000:
+            raise ValueError("Tool arguments are too long")
+        return value
 
     @field_validator("actions")
     @classmethod
@@ -169,6 +209,137 @@ class RouterDecision(DomainModel):
         if not 1 <= value <= 5:
             raise ValueError("candidate_limit must be between 1 and 5")
         return value
+
+
+class RouterDecision(IntentFields):
+    """Legacy combined output / internal compatibility adapter, not a live LLM schema."""
+    updates: list[ContextUpdate] = Field(default_factory=list)
+
+    @field_validator("updates")
+    @classmethod
+    def bound_updates(cls, values):
+        if len(values) > 24:
+            raise ValueError("At most 24 context updates")
+        return values
+
+
+
+class IntentDecision(IntentFields):
+    """Concierge output; no context fields or state mutations."""
+    execution_type: str
+    context_extraction_required: bool
+    context_extraction_optional: bool = False
+    replace_trip_location: bool = False
+
+    @model_validator(mode="after")
+    def consistent_execution(self):
+        mode = ExecutionType(self.execution_type)
+        if self.context_extraction_optional and (
+                not self.context_extraction_required or self.replace_trip_location or self.resume_pending
+                or mode != ExecutionType.SPECIALIST
+                or len(self.actions) != 1
+                or self.actions[0] not in {Capability.HOTEL, Capability.TRANSPORT}):
+            raise ValueError("Optional extraction is only for nonessential hotel or transport preferences")
+        if self.replace_trip_location and not self.context_extraction_required:
+            raise ValueError("Trip location replacement requires context extraction")
+        if (self.actions or self.context_extraction_required) and not self.intent_quote:
+            raise ValueError("Research or context extraction requires a current user quote")
+        if len(set(self.actions)) != len(self.actions):
+            raise ValueError("Actions must be unique")
+        if self.resume_pending and (mode != ExecutionType.SPECIALIST or not self.context_extraction_required):
+            raise ValueError("Resume requires specialist and context extraction")
+        if mode == ExecutionType.SPECIALIST:
+            if not self.actions:
+                raise ValueError("Specialist execution requires at least one capability")
+        elif mode == ExecutionType.TOOL:
+            expected = {"route": {"transport"}, "flights": {"transport"},
+                        "matrix": {"itinerary"}, "places": {"hotel", "itinerary"}}
+            if (len(self.actions) != 1 or
+                    self.actions[0].value not in expected.get(self.tool_name, set())):
+                raise ValueError("Tool requires a matching capability")
+            if self.response_mode != "direct_render":
+                raise ValueError("Direct tools require direct_render")
+            try:
+                params = json.loads(self.tool_arguments)
+            except (TypeError, ValueError):
+                raise ValueError("Tool arguments must be a JSON object") from None
+            if not isinstance(params, dict):
+                raise ValueError("Tool arguments must be a JSON object")
+        else:
+            if self.actions:
+                raise ValueError("Reply or clarification cannot select actions")
+            if mode == ExecutionType.CLARIFICATION and not self.follow_up_question:
+                raise ValueError("Clarification requires a question")
+            if mode == ExecutionType.DIRECT_REPLY and not self.reply and not self.context_extraction_required:
+                raise ValueError("Direct reply requires a reply")
+        if mode != ExecutionType.TOOL and (self.tool_name or self.tool_arguments or self.response_mode):
+            raise ValueError("Only tool execution may specify a direct tool")
+        return self
+
+
+class ContextExtraction(DomainModel):
+    """Only grounded context patches; cannot route or answer the user."""
+    updates: list[ContextUpdate] = Field(default_factory=list)
+
+    @field_validator("updates")
+    @classmethod
+    def bound_updates(cls, values):
+        if len(values) > 24:
+            raise ValueError("At most 24 context updates")
+        return values
+
+
+
+class IntentWireFields(DomainModel):
+    """Shared flat routing fields; provider objects are proposals only."""
+    actions: list[Capability] = Field(default_factory=list)
+    intent_quote: str = ""
+    resume_pending: bool = False
+    candidate_limit: int = 3
+    reply: str = ""
+    follow_up_question: str = ""
+    execution_type: ExecutionType
+    tool_name: str = ""
+    tool_arguments: str = ""
+    response_mode: str = ""
+    replace_trip_location: bool = False
+
+
+class IntentProposal(IntentWireFields):
+    """Legacy split provider schema (retained for compatibility)."""
+    context_extraction_required: bool
+    context_extraction_optional: bool = False
+
+
+class ContextUpdateProposal(DomainModel):
+    """Loose wire row; a bad quote or field must not invalidate other rows."""
+    field: str = ""
+    values: list[str] = Field(default_factory=list)
+    quote: str = ""
+    clear: bool = False
+
+
+class ContextExtractionProposal(DomainModel):
+    updates: list[ContextUpdateProposal] = Field(default_factory=list)
+
+
+class ConversationProposal(IntentWireFields):
+    """One provider output for understanding the latest user turn."""
+    material_context_change: bool = False
+    updates: list[ContextUpdateProposal] = Field(default_factory=list)
+
+
+class CombinedTurnDecision(IntentDecision):
+    """Locally validated intent plus independently validated context rows."""
+    material_context_change: bool = False
+    updates: list[ContextUpdate] = Field(default_factory=list)
+
+    @field_validator("updates")
+    @classmethod
+    def bound_context_rows(cls, values):
+        if len(values) > 24:
+            raise ValueError("At most 24 context updates")
+        return values
 
 
 class TurnDecision(DomainModel):
@@ -205,12 +376,40 @@ class RouterInput(TaskInput):
     message: str
     current_date: date
     pending_actions: list[PendingAction] = Field(default_factory=list)
+    available_live_tools: list[str] = Field(default_factory=list)
+    retry_hint: str = ""
+
+    def to_crew_inputs(self) -> dict[str, str]:
+        validated = type(self).model_validate(self.model_dump(mode="python"))
+        reference = validated.model_dump(mode="json", exclude={"message", "context"},
+                                         exclude_none=True, exclude_defaults=True)
+        # An empty list is meaningful routing state, not an omitted default.
+        reference.setdefault("pending_actions", [])
+        return {
+            "latest_message": validated.message,
+            "confirmed_context": validated.context.model_dump_json(exclude_none=True, exclude_defaults=True),
+            "routing_context": json.dumps(reference, ensure_ascii=False, separators=(",", ":")),
+        }
+
+
+class ContextExtractionInput(TaskInput):
+    context: TripContext
+    message: str
+    current_date: date
+    candidate_names: list[str] = Field(default_factory=list)
+    pending_fields: list[str] = Field(default_factory=list)
+    capabilities: list[Capability] = Field(default_factory=list)
+    replace_trip_location: bool = False
+    retry_hint: str = ""
+
 
     def to_crew_inputs(self) -> dict[str, str]:
         validated = type(self).model_validate(self.model_dump(mode="python"))
         return {
             "latest_message": validated.message,
-            "routing_context": validated.model_dump_json(exclude={"message"}, exclude_none=True, exclude_defaults=True),
+            "confirmed_context": validated.context.model_dump_json(exclude_none=True, exclude_defaults=True),
+            "extraction_scope": validated.model_dump_json(
+                exclude={"message", "context"}, exclude_none=True, exclude_defaults=True),
         }
 
 
@@ -220,6 +419,8 @@ class SpecialistInput(TaskInput):
     previous_findings: list[Finding] = Field(default_factory=list)
     pending_request: str | None = None
     candidate_limit: int = Field(default=3, ge=1, le=5)
+    research_retry_hint: str = ""
+    research_draft: str = ""
 
 
 class TurnResult(DomainModel):

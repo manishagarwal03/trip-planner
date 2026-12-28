@@ -14,11 +14,13 @@ from trip_planner.models.hotel import HotelResearchReport
 from trip_planner.models.visa import VisaResearchReport
 from trip_planner.models.plan import ItineraryReport
 from trip_planner.models.conversation import (
-    Capability, DiscoveryReport, SpecialistReport, RouterDecision,
+    Capability, DiscoveryReport, SpecialistReport, ConversationProposal, ContextExtractionProposal,
 )
 from trip_planner.services.research import ResearchSession
 from trip_planner.tasks.base import BaseTask, ResearchTask
 from trip_planner.tasks.chat.router import UnderstandTurnTask
+from trip_planner.tasks.chat.context import ExtractContextTask
+from trip_planner.agents.context import ContextExtractionAgent
 from trip_planner.tasks.chat.discovery import DestinationDiscoveryTask
 from trip_planner.tasks.chat.transportation import TransportationTask
 from trip_planner.tasks.chat.hotel import HotelResearchTask
@@ -29,7 +31,7 @@ from trip_planner.tasks.conversation import get_task_definition
 
 EXPECTED = [
     (Capability.DISCOVERY, DestinationDiscoveryTask, TravelAgent, DiscoveryReport, (2, 0, 0)),
-    (Capability.TRANSPORT, TransportationTask, TravelAgent, TransportationReport, (2, 1, 1)),
+    (Capability.TRANSPORT, TransportationTask, TravelAgent, TransportationReport, (2, 1, 0)),
     (Capability.HOTEL, HotelResearchTask, PlanningAgent, HotelResearchReport, (2, 0, 0)),
     (Capability.VISA, VisaResearchTask, VisaAgent, VisaResearchReport, (2, 1, 0)),
     (Capability.ITINERARY, ItineraryTask, PlanningAgent, ItineraryReport, (1, 0, 0)),
@@ -73,15 +75,57 @@ def test_builds_fresh_crewai_objects(action, definition, agent_class, output, bu
 def test_router_without_tools():
     assert issubclass(UnderstandTurnTask, BaseTask)
     assert UnderstandTurnTask.agent_class is ConversationRouterAgent
-    assert UnderstandTurnTask.output_model is RouterDecision
+    assert UnderstandTurnTask.output_model is ConversationProposal
     llm = LLM(model="openai/gpt-4o-mini", api_key="test-api-key")
     with patch("trip_planner.agents.base.create_llm", return_value=llm):
         agent = UnderstandTurnTask.build_agent(max_iter=2)
     task = UnderstandTurnTask.build(agent)
-    assert task.output_pydantic is RouterDecision
+    assert task.output_pydantic is ConversationProposal
+    assert not task.tools
+
+
+def test_context_extractor_without_tools():
+    assert ExtractContextTask.agent_class is ContextExtractionAgent
+    assert ExtractContextTask.output_model is ContextExtractionProposal
+    llm = LLM(model="openai/gpt-4o-mini", api_key="test-api-key")
+    with patch("trip_planner.agents.base.create_llm", return_value=llm):
+        agent = ExtractContextTask.build_agent(max_iter=2)
+    task = ExtractContextTask.build(agent)
+    assert task.output_pydantic is ContextExtractionProposal
     assert not task.tools
 
 
 def test_complete_is_not_a_specialist_task():
     with pytest.raises(ValueError, match="No specialist task"):
         get_task_definition(Capability.COMPLETE)
+
+
+def test_specialist_tools_are_task_scoped_and_copy_shares_budget():
+    from copy import deepcopy
+    from trip_planner.models.conversation import ConversationState
+    from trip_planner.services.direct_lookup import DirectLookupSession
+    from trip_planner.services.live_research import LiveToolPolicy, LiveResearchSession
+    from trip_planner.tools.live_research import build_live_tools
+    shared = DirectLookupSession(flight_limit=1, maps_limit=2)
+    policy = LiveToolPolicy(maps=True, flights=True, no_model_training_confirmed=True,
+                            paid_flight_subscription_confirmed=True)
+    expected = {
+        Capability.HOTEL: {"maps_experience_places", "maps_experience_route"},
+        Capability.ITINERARY: {"maps_experience_places", "maps_experience_route", "flight_search"},
+        Capability.VISA: set(),
+        Capability.TRANSPORT: {"maps_experience_route", "flight_search"},
+        Capability.DISCOVERY: {"maps_experience_route", "flight_search"},
+    }
+    for action, names in expected.items():
+        definition = get_task_definition(action)
+        session = ResearchSession(definition.name, "test", definition.budget())
+        session.live = LiveResearchSession(session, shared, policy, action, ConversationState(), "test")
+        adapters = build_live_tools(session.live)
+        assert {t.name for t in adapters} == names
+        for t in adapters:
+            assert deepcopy(t)._live is session.live
+        llm = LLM(model="openai/gpt-4o-mini", api_key="test-api-key")
+        with patch("trip_planner.agents.base.create_llm", return_value=llm):
+            agent = definition.build_agent()
+        task = definition.build(agent, session)
+        assert names <= {t.name for t in task.tools}

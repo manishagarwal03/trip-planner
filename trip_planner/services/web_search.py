@@ -6,7 +6,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
+
 from trip_planner.config.settings import get_settings
+
 
 class WebSearchInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
@@ -34,7 +36,8 @@ class WebSearchError(RuntimeError):
     """A search could not be completed."""
 
 
-def search_web(query: str, max_results: int = 3) -> WebSearchResponse:
+def search_web(query: str, max_results: int = 3, *,
+               include_domains: tuple[str, ...] = ()) -> WebSearchResponse:
     """Return source snippets, not an AI-generated answer."""
     params = WebSearchInput(query=query, max_results=max_results)
     key = get_settings().tavily_api_key
@@ -47,6 +50,8 @@ def search_web(query: str, max_results: int = 3) -> WebSearchResponse:
         "include_answer": False,
         "include_raw_content": False,
     }
+    if include_domains:
+        payload["include_domains"] = list(include_domains)
     request = Request(
         "https://api.tavily.com/search",
         data=json.dumps(payload).encode("utf-8"),

@@ -39,6 +39,8 @@ def main():
         router_overrides=LLMOverrides(provider=router_provider, model=router_model,
                                      temperature=0.0, max_tokens=args.router_max_tokens),
         max_iter=args.max_iter))
+    # Historical benchmark saves full replies: never enable direct provider lookups here.
+    chat.enable_concierge_tools = False
     path = Path("artifacts/benchmarks") / f"v32-{router_provider}-{args.provider}-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"config": vars(args), "router_provider": router_provider, "turns": []}

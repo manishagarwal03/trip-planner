@@ -4,6 +4,7 @@ The model still interprets language. These checks reject ungrounded updates and
 handle a few high-confidence phrases seen in regression tests, not arbitrary NLU.
 """
 import re
+import math
 from decimal import Decimal, InvalidOperation
 
 from pydantic import ValidationError
@@ -70,6 +71,26 @@ def _mentioned(value, quote):
     ))
 
 
+def _residence_status_mentioned(value, quote):
+    """Accept only a number change on the final document noun.
+
+    Preserve the entire preceding phrase (including country and permit type).
+    Do not apply morphological matching to places, nationalities or numbers.
+    """
+    if _mentioned(value, quote):
+        return True
+    normalized = _norm(value)
+    match = re.fullmatch(r"(.+ )?(visa|permit|card)(s?)", normalized)
+    if not match:
+        return False
+    # Do not broaden matching when the evidence expresses uncertainty,
+    # alternatives or negation rather than an affirmative status.
+    if re.search(r"\b(?:no|not|never|without|expired|maybe|might|or|if)\b", _norm(quote)):
+        return False
+    alternate = (match[1] or "") + match[2] + ("" if match[3] else "s")
+    return _mentioned(alternate, quote)
+
+
 def _number(value, quote):
     val = Decimal(value.replace(",", ""))
     possible = set()
@@ -83,6 +104,42 @@ def _number(value, quote):
     if not val.is_finite() or val not in possible:
         raise ValueError("number not stated in quote")
     return val
+
+
+
+# Only normalize the flight-duration field; no general coercion of other fields.
+_DURATION_NUMBER = r"(?:\d+(?:\.\d+)?|" + "|".join(_WORD_NUMBERS) + r")"
+_DURATION_UNIT = r"(?:hours?|hrs?|h|minutes?|mins?|m)"
+_DURATION_VALUE = re.compile(r"(" + _DURATION_NUMBER + r")\s*(" + _DURATION_UNIT + r")?", re.I)
+_DURATION_EVIDENCE = re.compile(r"(?<![\w.,+-])(" + _DURATION_NUMBER + r")\s*(" + _DURATION_UNIT + r")(?!\w)", re.I)
+
+
+def _duration_minutes(number, unit):
+    number = number.casefold()
+    amount = Decimal(_WORD_NUMBERS[number] if number in _WORD_NUMBERS else number)
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError("positive flight limit required")
+    return amount if (unit or "").casefold().startswith("m") else amount * 60
+
+
+def normalize_flight_hours(value, quote):
+    """Accept hours/minutes notation only if equivalent to stated duration.
+
+    Bare proposal numbers mean hours, matching the field contract. Evidence
+    must bind the number to a recognized unit, not merely contain the number.
+    Multiple different durations are ambiguous and require clarification.
+    """
+    match = _DURATION_VALUE.fullmatch(value.strip())
+    if not match:
+        raise ValueError("invalid flight duration format")
+    minutes = _duration_minutes(*match.groups())
+    evidence = {_duration_minutes(*m.groups()) for m in _DURATION_EVIDENCE.finditer(quote)}
+    if evidence != {minutes}:
+        raise ValueError("flight duration not stated unambiguously in quote")
+    hours = float(minutes / 60)
+    if not math.isfinite(hours) or hours <= 0:
+        raise ValueError("invalid flight duration")
+    return hours
 
 
 def _path(field):
@@ -123,11 +180,11 @@ def _value(update, current_date, pending_fields=()):
         if field == "children_count" and values == ["1"] and re.search(
                 r"\b(?:a|an|one)\s+(?:(?:[\w-]+)[ -]year[ -]old\s+)?(?:child|kid|son|daughter)\b", quote, re.I):
             return 1
-        nums = [_number(v, quote) for v in values]
         if field == "max_flight_hours":
-            if len(nums) != 1 or not re.search(r"hour|\bhrs?\b", quote, re.I):
-                raise ValueError("flight duration not stated")
-            return float(nums[0])
+            if len(values) != 1:
+                raise ValueError("one flight limit required")
+            return normalize_flight_hours(values[0], quote)
+        nums = [_number(v, quote) for v in values]
         if any(n != int(n) for n in nums):
             raise ValueError("integer required")
         if field == "children_ages":
@@ -154,17 +211,31 @@ def _value(update, current_date, pending_fields=()):
     if len(values) != 1:
         raise ValueError("one value required")
     val = values[0]
-    if field == "start_date":
+    if field in {"start_date", "return_date"}:
         from datetime import date
         parsed = date.fromisoformat(val)
-        # Fail closed on provider placeholder dates. Accept ISO date or the
-        # day/month/year components of a clearly explicit date.
-        if parsed < current_date or (val not in quote and not (
-                str(parsed.year) in quote and str(parsed.day) in quote
-                and parsed.strftime("%B").lower() in quote.lower())):
+        # Exact ISO date or explicit day/month/year phrase, not separate
+        # numerical fragments that happen to appear in a longer sentence.
+        month = parsed.strftime("%B")
+        day = str(parsed.day)
+        named = rf"(?<!\w)(?:0?{day}\s+{month}\s+{parsed.year}|{month}\s+0?{day},?\s+{parsed.year})(?!\w)"
+        if (parsed.isoformat() != val or parsed < current_date
+                or not (_mentioned(val, quote) or re.search(named, quote, re.I))):
             raise ValueError("exact future date not stated")
+        # Catch a clearly reversed ISO date role without inferring intent
+        # from generic date mentions (e.g. a reply to a pending date question).
+        departure = r"\b(?:depart(?:ing|ure(?: date)?)?|outbound)\s+(?:on\s+)?"
+        returning = r"\b(?:return(?:ing| date)?|inbound)\s+(?:on\s+)?"
+        wrong, right = (returning, departure) if field == "start_date" else (departure, returning)
+        if (re.search(wrong + re.escape(val) + r"\b", quote, re.I)
+                and not re.search(right + re.escape(val) + r"\b", quote, re.I)):
+            raise ValueError("date role contradicts quote")
         return parsed
-    if not _mentioned(val, quote):
+    if field == "travel_window" and re.search(r"\b\d{4}-\d{2}-\d{2}\b", val):
+        raise ValueError("exact dates belong in start_date and return_date")
+    mentioned = (_residence_status_mentioned(val, quote) if field == "residence_status"
+                 else _mentioned(val, quote))
+    if not mentioned:
         raise ValueError("value not stated")
     return val
 
@@ -280,17 +351,21 @@ def _recover_explicit(ctx, message, actions, applied):
             ctx.itinerary_pace = pace[1].lower(); mark("itinerary_pace")
 
 
-def prepare_decision(state: ConversationState, proposed: RouterDecision, message: str, current_date):
+def prepare_decision(state: ConversationState, proposed: RouterDecision, message: str, current_date,
+                     *, split=False, replace_trip_location=False, pre_rejected=()):
     """Validate patches, reconcile high-confidence intent and prepare routing diagnostics."""
     data = state.context.model_dump(mode="python")
-    applied, rejected = [], []
-    explicit = _explicit_actions(message)
+    applied, rejected = [], list(pre_rejected)
+    # New Concierge owns semantic execution decisions. Retain the historical
+    # fallback only for old RouterDecision fixtures/clients without a mode.
+    explicit = (None if split else _explicit_actions(message) if not proposed.execution_type else
+                [] if proposed.execution_type in {"direct_reply", "clarification"} else None)
     # A bare candidate name or ordinal selects an option; it is not another
     # destination discovery request.
     bare = _norm(message).strip(".! ")
-    if any(bare in {_norm(c.country), _norm(c.city_or_region),
+    if not split and (any(bare in {_norm(c.country), _norm(c.city_or_region),
                     _norm(c.city_or_region.split(" & ")[0])} for c in state.discoveries
-           ) or (state.discoveries and re.fullmatch(r"(?:the )?(?:option\s*)?(?:first|second|third|fourth|fifth|[1-5])(?: one| option)?", bare)):
+           ) or (state.discoveries and re.fullmatch(r"(?:the )?(?:option\s*)?(?:first|second|third|fourth|fifth|[1-5])(?: one| option)?", bare))):
         explicit = []
     proposed_actions = list(proposed.actions)
     actions = explicit if explicit is not None else (
@@ -299,7 +374,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
     # Do not interpret a destination mentioned in a discovery constraint as selection.
     switch = bool(re.search(r"\b(?:instead|switch|change destination|let.s go with)\b", message, re.I))
     selection = re.match(r"^([A-Z][\w -]{1,40}?)\s+(?:looks interesting|sounds (?:good|great))\b", message)
-    if selection and Capability.DISCOVERY not in actions:
+    if not split and selection and Capability.DISCOVERY not in actions:
         selected = _candidate_place(state, selection[1], state.context, True)
         if selected is None:
             selected = (selection[1].strip(), exact_country_name(selection[1]))
@@ -311,16 +386,36 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
     # A new research request takes precedence over unrelated pending work.
     # The country can be inferred after a new place is selected, so apply
     # destination before its country, regardless of model output order.
-    for update in sorted(proposed.updates, key=lambda u: (
+    # Dates form one atomic change, so moving a whole trip later or earlier
+    # cannot fail against the old counterpart or leave a half-updated trip.
+    date_fields = {"start_date", "return_date"}
+    date_updates = [u for u in proposed.updates if u.field.value in date_fields]
+    if date_updates:
+        try:
+            trial = dict(data)
+            seen = set()
+            if any(r.get("field") in date_fields | {"travel_window"} for r in rejected):
+                raise ValueError("date proposal was already rejected")
+            for update in date_updates:
+                field = update.field.value
+                if field in seen or not _contains(message, update.quote):
+                    raise ValueError("duplicate or ungrounded date")
+                seen.add(field)
+                trial[field] = _value(update, current_date, {p.required_field for p in state.pending_actions})
+            data = TripContext.model_validate(trial).model_dump(mode="python")
+            applied.extend(u.field.value for u in date_updates)
+        except (ValueError, InvalidOperation, ValidationError):
+            rejected.extend({"field": u.field.value, "reason": "invalid_date_change"} for u in date_updates)
+    for update in sorted((u for u in proposed.updates if u.field.value not in date_fields), key=lambda u: (
             0 if u.field == ContextField.DESTINATION else
             2 if u.field == ContextField.DESTINATION_COUNTRY else 1)):
         field = update.field.value
         try:
             if not _contains(message, update.quote):
                 raise ValueError("quote absent from latest message")
-            if field == "origin" and Capability.TRANSPORT in actions and state.context.origin and not re.search(r"\b(?:trip|vacation|holiday)\b", update.quote, re.I):
+            if not split and field == "origin" and Capability.TRANSPORT in actions and state.context.origin and not re.search(r"\b(?:trip|vacation|holiday)\b", update.quote, re.I):
                 raise ValueError("local route does not change trip origin")
-            if field == "destination" and not switch and not update.clear and data["destination"]:
+            if not split and field == "destination" and not switch and not update.clear and data["destination"]:
                 # A hotel/route city is a local scope, not a replacement trip.
                 if Capability.HOTEL in actions and _norm(update.values[0] if update.values else "") != _norm(data["destination"]):
                     field = "base_city"
@@ -330,12 +425,51 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                         continue
                     field = "places_of_interest"
                     update = update.model_copy(update={"field": ContextField.PLACES_OF_INTEREST})
-            value = _value(update, current_date, {p.required_field for p in state.pending_actions})
-            if (field == "destination_country" and value and data["destination_country"]
+            # A grounded ordinal may refer to an existing discovered candidate,
+            # not a new hallucinated place. Only accept an exact selection quote.
+            ordinal = (split and field == "destination" and not update.clear and
+                       re.fullmatch(r"(?:the )?(?:option\s*)?(?:first|second|third|fourth|fifth|[1-5])(?: one| option)?",
+                                    _norm(update.quote).strip(".! ")))
+            selected = _candidate_place(state, update.quote, state.context) if ordinal else None
+            if (selected and len(update.values) == 1 and
+                    _norm(update.values[0]) == _norm(selected[0])):
+                value = selected[0]
+            else:
+                value = _value(update, current_date, {p.required_field for p in state.pending_actions})
+            qualified_country = None
+            if split and field == "destination" and value and "," in value:
+                city, suffix = value.rsplit(",", 1)
+                qualified_country = exact_country_name(suffix.strip())
+                if qualified_country and city.strip():
+                    value = city.strip()
+                else:
+                    qualified_country = None
+            if (qualified_country and data["destination_country"] and
+                    normalize_country(qualified_country) != normalize_country(data["destination_country"])
+                    and not replace_trip_location):
+                rejected.append({"field": "destination", "reason": "confirmed_location_protected"})
+                continue
+            # Protect confirmed trip scope independently of the selected capability.
+            # Two separate model decisions are required: explicit replacement intent
+            # and a grounded update from the extractor.
+            if split and field in {"origin", "destination", "destination_country"}:
+                old_value = data[field]
+                same = ((normalize_country(old_value) == normalize_country(value))
+                        if field == "destination_country" and old_value and value
+                        else _norm(old_value) == _norm(value))
+                if old_value and not same and not replace_trip_location:
+                    rejected.append({"field": field, "reason": "confirmed_location_protected"})
+                    continue
+                if old_value and same:
+                    if field == "destination" and qualified_country and not data["destination_country"]:
+                        data["destination_country"] = qualified_country
+                        applied.append("destination_country")
+                    continue
+            if (not split and field == "destination_country" and value and data["destination_country"]
                     and not switch and (Capability.HOTEL in actions or Capability.TRANSPORT in actions)
                     and normalize_country(value) != normalize_country(data["destination_country"])):
                 raise ValueError("local research does not change selected trip country")
-            if field == "destination" and value and state.context.destination and value != state.context.destination:
+            if not split and field == "destination" and value and state.context.destination and value != state.context.destination:
                 transport = state.reports.get("transport")
                 if (Capability.HOTEL in actions and transport and hasattr(transport, "regional_journeys")
                     and any(_norm(value) in {_norm(j.origin), _norm(j.destination)} for j in transport.regional_journeys)
@@ -362,11 +496,11 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                         group["children_count"] = None
                 trial[path[0]] = group
             if field == "destination" and value != data["destination"]:
-                trial["destination_country"] = exact_country_name(value)
+                trial["destination_country"] = qualified_country or exact_country_name(value)
                 trial["base_city"] = None
                 trial["places_of_interest"] = []
                 for candidate in state.discoveries:
-                    if value and _norm(value) in {_norm(candidate.country), _norm(candidate.city_or_region),
+                    if not qualified_country and value and _norm(value) in {_norm(candidate.country), _norm(candidate.city_or_region),
                                                    _norm(candidate.city_or_region.split(" & ")[0])}:
                         trial["destination_country"] = candidate.country
                         break
@@ -376,6 +510,50 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
         except (ValueError, InvalidOperation, ValidationError) as exc:
             rejected.append({"field": field, "reason": type(exc).__name__})
     ctx = TripContext.model_validate(data)
+    if split:
+        # Do not run historical keyword-based recovery or implicit selection on
+        # the new path. Only the validated extractor may propose changes.
+        resumed = []
+        if proposed.resume_pending:
+            for pending in state.pending_actions:
+                field = pending.required_field
+                old, new = getattr(state.context, field, None), getattr(ctx, field, None)
+                if field == "constraints":
+                    changed = bool(ctx.destination_country and
+                                   normalize_country(ctx.destination_country) not in excluded_keys(ctx.constraints.excluded_countries))
+                else:
+                    changed = new != old and bool(new)
+                if changed and pending.action in actions:
+                    resumed.append(pending)
+        reply = proposed.reply
+        followup = proposed.follow_up_question or None
+        if proposed.updates and not applied and rejected and not actions:
+            reply = "I couldn't confirm those changes. Please clarify the trip details."
+        elif applied and not actions and not reply:
+            reply = "I've updated the confirmed trip details."
+        # Refuse execution if a requested trip replacement was not validated:
+        # the old context is not a safe basis for the new request.
+        location_fields = {"origin", "destination", "destination_country"}
+        replacement_failed = replace_trip_location and (
+            not location_fields.intersection(applied) or
+            any(r["field"] in location_fields for r in rejected))
+        if replacement_failed:
+            # A partially validated replacement is not a confirmed new trip.
+            ctx = state.context.model_copy(deep=True)
+            applied = []
+            actions, resumed = [], []
+            reply = "I couldn't confirm the new trip location. Please specify the change."
+            followup = None
+        return TurnDecision(context=ctx, actions=actions,
+            candidate_limit=resumed[0].candidate_limit if resumed else proposed.candidate_limit,
+            reply=reply, follow_up_question=followup), resumed, {
+            "proposed_actions": [a.value for a in proposed_actions],
+            "requested_actions": [a.value for a in actions],
+            "applied_fields": list(dict.fromkeys(applied)),
+            "rejected_updates": rejected,
+            "resumed_actions": [p.action.value for p in resumed],
+            "intent_guard_used": False,
+        }
 
     # Recover the recurring "five-day vacation from Dubai" omission only in
     # explicit trip setup, not arbitrary regional journeys.
@@ -450,7 +628,8 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
     resumed = []
     answer_like = not explicit and not re.search(
         r"\?|\b(?:suggest|recommend|find|compare|show|create|what|how|can|could|instead)\b", message, re.I)
-    if state.pending_actions and not explicit and (not actions or answer_like):
+    if (state.pending_actions and proposed.execution_type not in {"tool", "direct_reply", "clarification"}
+            and not explicit and (not actions or answer_like or proposed.resume_pending)):
         for pending in state.pending_actions:
             field = pending.required_field
             changed = getattr(ctx, field, None) != getattr(state.context, field, None)
@@ -463,7 +642,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
             actions = list(dict.fromkeys(p.action for p in resumed))
     reply = proposed.reply
     followup = proposed.follow_up_question or None
-    if not actions:
+    if not actions and proposed.execution_type != "clarification":
         if ctx.destination != state.context.destination and ctx.destination:
             reply = f"We can explore {ctx.destination}."
             followup = None
@@ -486,3 +665,37 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
         "resumed_actions": [p.action.value for p in resumed],
         "intent_guard_used": explicit is not None,
     }
+
+
+# Nonessential saved preferences are different from dates, travellers,
+# destination, exclusions, budget or other material trip requirements.
+_OPTIONAL_CONTEXT_FIELDS = frozenset({"accommodation_preferences", "mobility_preferences"})
+
+
+def can_continue_without_context(intent, context, rejected_updates=(), proposed_updates=()):
+    """Fail closed unless the Concierge explicitly marked a soft update optional.
+
+    This does not infer intent from keywords or override the chosen specialist.
+    Even an optional classification cannot bypass a known material update.
+    """
+    return bool(
+        intent.context_extraction_optional
+        and intent.context_extraction_required
+        and intent.execution_type == "specialist"
+        and len(intent.actions) == 1
+        and intent.actions[0] in {Capability.HOTEL, Capability.TRANSPORT}
+        and context.destination
+        and not intent.replace_trip_location
+        and not intent.resume_pending
+        and all(row.get("field") in _OPTIONAL_CONTEXT_FIELDS for row in rejected_updates)
+        and all(row.field.value in _OPTIONAL_CONTEXT_FIELDS for row in proposed_updates)
+    )
+
+
+def has_material_context_rejection(rejected_updates):
+    """A failed material change must not authorize a paid lookup on stale state."""
+    # Local preferences/pace/places are supplied in the current task too. Travel
+    # scope, dates, budget, party, entry details and hard constraints are not.
+    soft = _OPTIONAL_CONTEXT_FIELDS | {"itinerary_pace", "places_of_interest",
+        "preferred_activities", "travel_style", "priority"}
+    return any(row.get("field") not in soft for row in rejected_updates)

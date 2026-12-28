@@ -1,6 +1,5 @@
 """Deterministic turn policy, state invalidation, validation and rendering."""
 import re
-from urllib.parse import urlsplit
 from trip_planner.models.conversation import (
     Capability, ConversationState, DiscoveryReport, Finding, TripContext,
     SpecialistReport, TurnDecision, PendingAction,
@@ -12,6 +11,7 @@ from trip_planner.models.plan import ItineraryReport
 from trip_planner.services.candidate_validation import normalize_country, normalize_text
 from trip_planner.services.research import ResearchSession
 from trip_planner.services.conversation_policy import excluded_keys
+from trip_planner.services.visa_authority import official_entry_source, authority_domains
 
 
 def prune_evidence(state: ConversationState) -> None:
@@ -55,7 +55,7 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
             invalidate.add("transport")
     if changed & {"places_of_interest", "itinerary_pace"}:
         invalidate.add("itinerary")
-    if changed & {"origin", "start_date", "travel_window", "duration_days", "travellers"}:
+    if changed & {"origin", "start_date", "return_date", "travel_window", "duration_days", "travellers"}:
         invalidate.update(("transport", "hotel", "visa", "itinerary"))
         clear_discovery = True
     if changed & {"passport_nationalities", "residence_country", "residence_status"}:
@@ -174,21 +174,6 @@ def validate_discovery(report: DiscoveryReport, ctx: TripContext,
     # parallel list of generic suggestions.
     report.findings = []
     return report
-
-
-def _official_entry_source(url: str | None) -> bool:
-    """Conservative hostname heuristic, not authentication or legal verification."""
-    try:
-        parsed = urlsplit(url or "")
-        if parsed.scheme != "https" or parsed.username or parsed.password:
-            return False
-        host = (parsed.hostname or "").lower().rstrip(".")
-    except ValueError:
-        return False
-    # Government-controlled namespaces in common jurisdictions. Fail closed on
-    # ambiguous domains, even if an actual embassy uses a different namespace.
-    return bool(re.search(r"(?:^|\.)(?:gov|gouv)(?:\.[a-z]{2})?$|(?:^|\.)go\.(?:jp|kr|id|th|ke)$", host)
-                or host.endswith(".gc.ca"))
 
 
 def _route_point_matches(name, actual):
@@ -313,17 +298,34 @@ def validate_report(report: SpecialistReport, session: ResearchSession,
             hotel.evidence_ids = clean(hotel.evidence_ids + hotel.price_evidence_ids)
         report.recommended_areas = clean_items(report.recommended_areas, 3)
     elif isinstance(report, VisaResearchReport):
-        # Require extracted evidence on a government-like hostname. This cannot
-        # verify source relevance, recency or actual legal authority.
+        # Evidence must belong to the destination's reviewed authority.
+        # Host/provenance checks do not prove semantic entailment or recency.
+        country = ctx.destination_country if ctx else None
+        if not country and ctx:
+            from trip_planner.services.country_names import exact_country_name
+            country = exact_country_name(ctx.destination)
+        if not country and ctx is None:
+            countries = {normalize_country(e.destination_country)
+                         for e in report.entry_requirements}
+            if len(countries) == 1:
+                country = countries.pop()
+
         def extracted(items):
             for item in items:
-                item.evidence_ids = [key for key in session.valid_ids(item.evidence_ids, {"extract"})
-                                     if _official_entry_source(session.evidence[key].url)]
+                item.evidence_ids = [
+                    key for key in session.valid_ids(item.evidence_ids, {"extract"})
+                    if official_entry_source(session.evidence[key].url, country)
+                ]
             return [item for item in items if item.evidence_ids]
 
         report.findings = extracted(report.findings)
         report.additional_documents = extracted(report.additional_documents[:10])
-        report.entry_requirements = extracted(report.entry_requirements[:10])
+        report.entry_requirements = extracted([
+            entry for entry in report.entry_requirements[:10]
+            if country and normalize_country(entry.destination_country) == normalize_country(country)
+        ])
+        if not authority_domains(country):
+            report.limitations.insert(0, "No reviewed destination authority is configured; consult the destination's official immigration or consular service.")
         # A positive/negative classification conflicting with its own conditions
         # is not a usable eligibility decision. Keep conditions as preliminary.
         for entry in report.entry_requirements:
@@ -340,8 +342,6 @@ def validate_report(report: SpecialistReport, session: ResearchSession,
             elif entry.status == "visa_required" and exemption:
                 entry.status = "unresolved"
             elif entry.status == "visa_free" and re.search(r"\b(?:visa (?:is )?required|must obtain a visa)\b", text):
-                entry.status = "unresolved"
-            if ctx and ctx.destination_country and normalize_country(entry.destination_country) != normalize_country(ctx.destination_country):
                 entry.status = "unresolved"
         # Multiple conflicting statuses for the same traveller are unresolved.
         groups = {}
@@ -524,3 +524,11 @@ def render_report(action: Capability, report: SpecialistReport) -> str:
         lines.append("No usable findings were returned within the research limits.")
     lines.extend(f"- {s}" for s in report.limitations[:3])
     return "\n\n".join(lines)
+
+
+def render_direct_reply(reply: str, question: str | None) -> str:
+    """Do not append the same question twice when the router includes it in reply."""
+    lines = [reply.strip()] if reply and reply.strip() else []
+    if question and normalize_text(question).rstrip("?.! ") not in normalize_text(reply).rstrip("?.! "):
+        lines.append(question)
+    return "\n\n".join(lines) or "How can I help with your trip?"

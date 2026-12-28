@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     tavily_api_key: SecretStr | None = None
     google_maps_api_key: SecretStr | None = None
+    flightapi_api_key: SecretStr | None = None
 
     # --------------------------------------------------
     # Model resolution
@@ -149,6 +150,7 @@ class Settings(BaseSettings):
             "openrouter": self.openrouter_api_key,
             "tavily": self.tavily_api_key,
             "google_maps": self.google_maps_api_key,
+            "flightapi": self.flightapi_api_key,
         }
 
         if selected_provider not in api_keys:

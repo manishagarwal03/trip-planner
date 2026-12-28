@@ -30,6 +30,7 @@ def main() -> None:
         "openrouter",
         "tavily",
         "google_maps",
+        "flightapi",
     ]:
         try:
             settings.get_api_key(provider)
