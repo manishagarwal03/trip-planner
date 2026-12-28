@@ -4,7 +4,7 @@ import re
 
 from pydantic import ValidationError
 from trip_planner.models.conversation import ContextField, ContextUpdate, ContextExtraction, IntentProposal, ContextUpdateProposal, ConversationProposal, CombinedTurnDecision, Capability
-from trip_planner.services.conversation_policy import _contains, _norm, _path, _OPTIONAL_CONTEXT_FIELDS
+from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS
 from trip_planner.services.country_names import exact_country_name
 
 
@@ -194,13 +194,37 @@ def material_flag_only(proposal):
 
 
 def can_research_advisory_transport(proposal, task_input):
-    """Narrow non-mutating fallback; never authorize a paid fare or visa lookup."""
-    return bool(material_flag_only(proposal)
-                and proposal.execution_type == "specialist"
-                and proposal.actions == [Capability.TRANSPORT]
-                and task_input.context.destination
-                and not explicit_flight_rows(proposal, task_input.message)
-                and not any(p.action in proposal.actions for p in task_input.pending_actions))
+    """Allow scoped road advice without changing trip state or searching fares.
+
+    A possible excursion is not a durable itinerary commitment. A false
+    material flag plus grounded place-only rows must not trigger repair.
+    Keep all other material rows and explicit changes on the normal path.
+    """
+    if not (proposal.material_context_change
+            and not proposal.resume_pending and not proposal.replace_trip_location
+            and proposal.execution_type == "specialist"
+            and proposal.actions == [Capability.TRANSPORT]
+            and task_input.context.destination
+            and not explicit_flight_rows(proposal, task_input.message)
+            and not any(p.action in proposal.actions for p in task_input.pending_actions)):
+        return False
+    if material_flag_only(proposal):
+        return True  # existing read-only fallback
+    # A second form seen in the full benchmark: an advisory excursion
+    # with a place delta. Require explicit current-turn scope and grounded
+    # rows; do not grant this fallback to mixed or ambiguous requests.
+    message = task_input.message
+    if (not re.search(r"\b(?:day trip|excursion)\b", message, re.I)
+            or not _contains(message, proposal.intent_quote)
+            or re.search(r"\b(?:flights?|fares?|airports?|nonstop|change|replace|switch|update|instead|budget|passport|visa|depart(?:ure|ing)?|return(?:ing)?|adults?|children|nights?)\b|\b\d{4}-\d{2}-\d{2}\b", message, re.I)):
+        return False
+    return bool(proposal.updates and all(
+        row.field == "places_of_interest" and not row.clear
+        and 1 <= len(row.quote) <= 500 and _contains(message, row.quote)
+        and 1 <= len(row.values) <= 20
+        and all(_mentioned(v, row.quote) for v in row.values)
+        for row in proposal.updates
+    ))
 
 
 def material_change_requested(proposal):

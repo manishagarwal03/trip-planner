@@ -1,5 +1,4 @@
 """CrewAI wrappers for the shared provider research session."""
-import json
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -36,7 +35,7 @@ class AgentPlacesTool(_LiveTool):
     args_schema: type[BaseModel] = MapsPlacesInput
 
     def _run(self, query: str, max_results: int = 3):
-        return json.dumps(self._live.places(query, max_results), ensure_ascii=False)
+        return self._live.research.model_payload("places", self._live.places(query, max_results))
 
 
 class AgentRouteTool(_LiveTool):
@@ -50,7 +49,7 @@ class AgentRouteTool(_LiveTool):
     args_schema: type[BaseModel] = MapsRouteInput
 
     def _run(self, origin: str, destination: str, travel_mode: TravelMode = "DRIVE"):
-        return json.dumps(self._live.route(origin, destination, travel_mode), ensure_ascii=False)
+        return self._live.research.model_payload("route", self._live.route(origin, destination, travel_mode))
 
 
 class AgentFlightTool(_LiveTool):
@@ -69,12 +68,12 @@ class AgentFlightTool(_LiveTool):
              infants: int = 0, cabin_class: str = "Economy", currency: str = "AED",
              nonstop_only: bool = False, max_journey_minutes: int | None = None,
              max_results: int = 3):
-        return json.dumps(self._live.flights(dict(
+        return self._live.research.model_payload("flights", self._live.flights(dict(
             origin=origin, destination=destination, departure_date=departure_date,
             trip_type=trip_type, adults=adults, children=children, return_date=return_date,
             infants=infants, cabin_class=cabin_class, currency=currency,
             nonstop_only=nonstop_only, max_journey_minutes=max_journey_minutes,
-            max_results=max_results)), ensure_ascii=False)
+            max_results=max_results)))
 
 
 def build_live_tools(live):

@@ -383,8 +383,22 @@ class RouterInput(TaskInput):
         validated = type(self).model_validate(self.model_dump(mode="python"))
         reference = validated.model_dump(mode="json", exclude={"message", "context"},
                                          exclude_none=True, exclude_defaults=True)
-        # An empty list is meaningful routing state, not an omitted default.
+        # Drop empty reference collections; keep explicit availability/pending
+        # state so absence cannot imply a tool or an unfinished request.
+        for key in ("candidate_names", "available_reports", "recent_messages"):
+            if not reference.get(key):
+                reference.pop(key, None)
+        # The confirmed state already captures a successful setup acknowledgement.
+        # Keep all user turns and any meaningful assistant reply/question.
+        if "recent_messages" in reference:
+            reference["recent_messages"] = [m for m in reference["recent_messages"]
+                if not (m["role"] == "assistant" and m["text"] in {
+                    "I've updated the confirmed trip details.",
+                    "Those trip details are already recorded.",
+                    "No new trip details were confirmed.",
+                })]
         reference.setdefault("pending_actions", [])
+        reference.setdefault("available_live_tools", [])
         return {
             "latest_message": validated.message,
             "confirmed_context": validated.context.model_dump_json(exclude_none=True, exclude_defaults=True),
@@ -421,6 +435,24 @@ class SpecialistInput(TaskInput):
     candidate_limit: int = Field(default=3, ge=1, le=5)
     research_retry_hint: str = ""
     research_draft: str = ""
+    # Prompt projection only; full confirmed state remains in Flow and tools.
+    capability: Capability | None = None
+
+    def to_crew_inputs(self) -> dict[str, str]:
+        validated = type(self).model_validate(self.model_dump(mode="python"))
+        payload = validated.model_dump(mode="json", exclude={"capability"},
+                                       exclude_none=True, exclude_defaults=True)
+        # Do not discard non-default facts across research domains, except
+        # accommodation/itinerary style preferences unrelated to entry rules.
+        # Keep route, party, dates, documents, constraints and latest message.
+        if validated.capability == Capability.VISA:
+            context = payload.get("context", {})
+            for key in ("accommodation_preferences", "itinerary_pace"):
+                context.pop(key, None)
+        # Preserve the explicit candidate count; omission must not change
+        # task semantics when the default is requested.
+        payload["candidate_limit"] = validated.candidate_limit
+        return {"task_input": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
 
 
 class TurnResult(DomainModel):

@@ -27,6 +27,23 @@ def _mentioned(value, text):
     return bool(value and re.search(r"(?<!\w)" + re.escape(_norm(value)) + r"(?!\w)", _norm(text)))
 
 
+def flight_prerequisites_present(conversation: ConversationState, message: str) -> bool:
+    """Necessary conditions only, not intent detection or flight authorization.
+
+    The flight validator requires confirmed passenger counts and either a
+    confirmed start date or an explicit ISO date in user-authored text.
+    A positive result does not authorize any tool call.
+    """
+    ctx = conversation.context
+    party = ctx.travellers
+    if party is None or party.adults is None or party.children_count is None:
+        return False
+    if ctx.start_date is not None:
+        return True
+    user_text = " ".join([message] + [m.text for m in conversation.history if m.role == "user"])
+    return bool(re.search(r"(?<!\w)\d{4}-\d{2}-\d{2}(?!\w)", user_text))
+
+
 def validate_lookup(proposal: RouterDecision, conversation: ConversationState,
                     message: str, available: list[str]) -> Lookup:
     """Only allow one known typed tool, with a current quoted request.

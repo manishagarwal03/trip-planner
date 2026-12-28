@@ -3,6 +3,7 @@ from collections import Counter
 from uuid import uuid4
 
 from trip_planner.models.research import ResearchBudget, ResearchEvidence
+from trip_planner.services.tool_payload import serialize_tool_payload
 
 
 class ResearchSession:
@@ -23,6 +24,8 @@ class ResearchSession:
         self.recovery_allowed = None
         self.recovery_calls = Counter()
         self.web_tool_events = []
+        self.tool_payload_events = []
+        self.tool_exposures = []
         self.live = None  # Optional task-scoped agent tool session (3.3F).
 
     def __deepcopy__(self, memo):
@@ -85,6 +88,12 @@ class ResearchSession:
             and (kinds is None or self.evidence[key].kind in kinds)
         ))
 
+    def model_payload(self, kind: str, data: dict) -> str:
+        # Legacy research workflows keep their original response format.
+        output, event = serialize_tool_payload(kind, data, compact=self.stage.startswith("chat_"))
+        self.tool_payload_events.append(event)
+        return output
+
     def metrics(self) -> dict:
         return {
             "scope": self.scope,
@@ -93,4 +102,6 @@ class ResearchSession:
             "tool_denied": dict(self.denied),
             "evidence_count": len(self.evidence),
             "web_tool_events": list(self.web_tool_events),
+            "tool_payload_events": list(self.tool_payload_events),
+            "tool_exposures": list(self.tool_exposures),
         }

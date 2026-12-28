@@ -1,4 +1,4 @@
-"""Phase 3.3H.1: scripted end-to-end benchmark; no live provider replies are persisted."""
+"""Phase 3.3H.2B: scripted end-to-end benchmark; no live provider replies are persisted."""
 import argparse
 from datetime import date, datetime
 import json
@@ -44,6 +44,23 @@ def safe_metric(m):
                               "resume_pending_ignored", "material_context_change_proposed", "material_flag_only", "context_advisory_transport",
                               "research_attempts", "research_recovery_failed", "research_unreported_attempts", "research_contract_status")
            if k in m}
+    if type(m.get("flight_schema_omitted")) is bool:
+        out["flight_schema_omitted"] = m["flight_schema_omitted"]
+    if isinstance(m.get("tool_exposures"), list):
+        allowed = set(TOOL_NAMES.values()) | {"maps_route"}
+        out["tool_exposures"] = [[name for name in names if isinstance(name, str) and name in allowed]
+                                 for names in m["tool_exposures"] if isinstance(names, list)]
+    if isinstance(m.get("tool_payload_events"), list):
+        out["tool_payload_events"] = []
+        for event in m["tool_payload_events"]:
+            if (isinstance(event, dict) and event.get("tool") in (*TOOL_NAMES, "maps")
+                    and all(type(event.get(k)) is int and event[k] >= 0
+                            for k in ("original_chars", "returned_chars"))):
+                out["tool_payload_events"].append({k: event[k] for k in
+                    ("tool", "original_chars", "returned_chars")})
+    for key in ("input_payload_chars", "instruction_chars"):
+        if type(m.get(key)) is int and m[key] >= 0:
+            out[key] = m[key]
     for k in ("token_usage", "tool_calls", "tool_failures", "tool_denied",
               "agent_live_calls", "agent_live_denied", "agent_live_failures"):
         if k in m:
@@ -178,6 +195,14 @@ def run(chat, messages, artifact, *, expect_maps=True, diagnostics=None, show_re
                    "llm_calls": sum(m.get("token_usage", {}).get("successful_requests", 0) for m in metrics),
                    "total_tokens": sum(m.get("token_usage", {}).get("total_tokens", 0) for m in metrics),
                    "shared_lookup_budget": chat.direct_lookups.metrics()}
+        payloads = [e for m in metrics for e in m.get("tool_payload_events", [])]
+        original = sum(e["original_chars"] for e in payloads)
+        returned = sum(e["returned_chars"] for e in payloads)
+        summary["tool_payload"] = {
+            "responses": len(payloads), "original_chars": original,
+            "returned_chars": returned, "saved_chars": original - returned,
+            "saved_pct": round(100 * (original - returned) / original, 2) if original else None,
+        }
         summary["concierge_llm_calls"] = sum(m.get("token_usage", {}).get("successful_requests", 0)
                                               for m in metrics if m.get("stage") == "understand_turn")
         summary["context_llm_calls"] = sum(m.get("token_usage", {}).get("successful_requests", 0)
@@ -263,7 +288,7 @@ def main():
     runtime = DiagnosticRuntime(runtime, diagnostics, shared,
                                 simulated_tools={"places", "route", "flights"} if dated else {"places", "route"})
     chat = TripConversation(runtime, direct_lookups=shared, live_policy=policy)
-    label = "phase3.3h1-routing-diagnostic" if args.routing_only else "phase3.3h1"
+    label = "phase3.3h2b-routing-diagnostic" if args.routing_only else "phase3.3h2b"
     label += "-" + args.scenario
     path = Path("artifacts/benchmarks") / f"{label}-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
     summary = run(chat, build_messages(args.departure_date, args.return_date, include_visa=args.include_visa, scenario=args.scenario), path,

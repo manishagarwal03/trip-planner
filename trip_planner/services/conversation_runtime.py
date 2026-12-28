@@ -45,13 +45,19 @@ class ConversationRuntime:
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential,
                     memory=False, cache=False, planning=False, tracing=False,
                     verbose=self.verbose and not restricted)
-        result = crew.kickoff(inputs=task_input.to_crew_inputs())
+        inputs = task_input.to_crew_inputs()
+        # Character counts only, never record the serialized context itself.
+        input_payload_chars = sum(len(value) for value in inputs.values())
+        instruction_chars = len(task.description) + len(task.expected_output)
+        result = crew.kickoff(inputs=inputs)
         usage = result.token_usage
         if not isinstance(result.pydantic, expected_type):
             raise InvalidStructuredOutput(f"{task.name} returned invalid structured output",
                 usage.model_dump(mode="json") if usage is not None else {})
         return result.pydantic, {
             "stage": task.name,
+            "input_payload_chars": input_payload_chars,
+            "instruction_chars": instruction_chars,
             "elapsed_seconds": round(perf_counter() - started, 3),
             "token_usage": usage.model_dump(mode="json") if usage is not None else {},
         }
@@ -80,6 +86,9 @@ class ConversationRuntime:
                 output, result_metric = self._execute(agent, task, task_input, definition.output_model)
                 add_usage(result_metric.get("token_usage", {}))
                 usage_recorded = True
+                for key in ("input_payload_chars", "instruction_chars"):
+                    if key in result_metric:
+                        metric[key] = metric.get(key, 0) + result_metric[key]
                 if transform:
                     output = transform(output)
                 metric["elapsed_seconds"] = round(perf_counter() - started, 3)
@@ -130,7 +139,7 @@ class ConversationRuntime:
         if advisory_transport:
             # A label alone cannot mutate state or manufacture a repair target.
             # Flow restricts this turn to non-mutating, current-message research.
-            proposal = proposal.model_copy(update={"material_context_change": False})
+            proposal = proposal.model_copy(update={"material_context_change": False, "updates": []})
         unchanged = []
         validated, rejected = validate_context_rows(proposal, task_input.message,
             context=task_input.context, unchanged=unchanged)
@@ -171,6 +180,9 @@ class ConversationRuntime:
                                  "structured_errors": [{"location": "repair", "type": type(exc).__name__}]}
             for key in ("structured_attempts", "failed_structured_attempts", "unreported_usage_attempts"):
                 metric[key] += repair_metric.get(key, 0)
+            for key in ("input_payload_chars", "instruction_chars"):
+                if key in repair_metric:
+                    metric[key] = metric.get(key, 0) + repair_metric[key]
             for key, value in repair_metric.get("token_usage", {}).items():
                 metric["token_usage"][key] = metric["token_usage"].get(key, 0) + value
             metric["structured_errors"].extend(repair_metric.get("structured_errors", []))
@@ -222,6 +234,9 @@ class ConversationRuntime:
                                  "structured_errors": [{"location": "repair", "type": type(exc).__name__}]}
             for key in ("structured_attempts", "failed_structured_attempts", "unreported_usage_attempts"):
                 metric[key] += repair_metric.get(key, 0)
+            for key in ("input_payload_chars", "instruction_chars"):
+                if key in repair_metric:
+                    metric[key] = metric.get(key, 0) + repair_metric[key]
             for key, value in repair_metric.get("token_usage", {}).items():
                 metric["token_usage"][key] = metric["token_usage"].get(key, 0) + value
             metric["structured_errors"].extend(repair_metric.get("structured_errors", []))
@@ -248,9 +263,9 @@ class ConversationRuntime:
                                   if action == Capability.VISA else None)
         if policy and policy.enabled:
             session.live = LiveResearchSession(session, shared, policy, action,
-                                               conversation, task_input.message)
+                                               conversation, task_input.message, narrow_exposure=True)
         session.required_research = required_research(action, task_input.pending_request or task_input.message)
-        restricted = bool(session.live and session.live.limits)
+        restricted = bool(session.live and (session.live.limits or session.live.flight_schema_omitted))
         started = perf_counter()
 
         def execute(inp):
@@ -258,6 +273,9 @@ class ConversationRuntime:
             return self._execute(agent, definition.build(agent, session), inp,
                                  definition.output_model, restricted=restricted)
 
+        # Projection affects only the serialized prompt, not the validated
+        # trip context or live tool authorization.
+        task_input = task_input.model_copy(update={"capability": action})
         report, metric = execute(task_input)
         outcomes = evaluate(session, session.required_research)
         missing = retryable(session, outcomes)
@@ -280,6 +298,9 @@ class ConversationRuntime:
             try:
                 corrected, recovery_metric = execute(recovery_input)
                 report = corrected
+                for key in ("input_payload_chars", "instruction_chars"):
+                    if key in recovery_metric:
+                        metric[key] = metric.get(key, 0) + recovery_metric[key]
                 for key, value in recovery_metric.get("token_usage", {}).items():
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         totals = metric.setdefault("token_usage", {})

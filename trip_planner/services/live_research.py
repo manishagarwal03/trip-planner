@@ -13,7 +13,7 @@ from trip_planner.models.conversation import Capability, RouterDecision
 from trip_planner.services.direct_lookup import _render_flights
 from trip_planner.services.research_contract import FAILURE_CODES
 from trip_planner.services.flight_search import FlightSearchError, search_flights
-from trip_planner.services.lookup_policy import LookupClarification, validate_lookup, _mentioned
+from trip_planner.services.lookup_policy import LookupClarification, validate_lookup, _mentioned, flight_prerequisites_present
 from trip_planner.services.maps_experience_route import compute_experience_route, MapsExperienceRouteError
 from trip_planner.services.maps_places import MapsPlacesInput, MapsPlacesError, search_places
 from trip_planner.services.maps_route import MapsRouteInput
@@ -63,7 +63,7 @@ def _public(value):
 
 
 class LiveResearchSession:
-    def __init__(self, research, shared, policy, action, conversation, message):
+    def __init__(self, research, shared, policy, action, conversation, message, *, narrow_exposure=False):
         self.research = research
         self.shared = shared
         self.policy = policy
@@ -74,6 +74,10 @@ class LiveResearchSession:
                        and k in shared.available_tools()
                        and (not policy.current_message_routes_only or
                             (action == Capability.TRANSPORT and k == "route"))}
+        self.flight_schema_omitted = bool(narrow_exposure and "flights" in self.limits
+                                          and not flight_prerequisites_present(conversation, message))
+        if self.flight_schema_omitted:
+            self.limits.pop("flights")
         self.calls = Counter()
         self.denied = Counter()
         self.failures = Counter()
@@ -211,7 +215,7 @@ class LiveResearchSession:
     def metrics(self):
         return {"agent_live_calls": dict(self.calls), "agent_live_denied": dict(self.denied),
                 "agent_live_failures": dict(self.failures), "live_content_used": self.used,
-                "live_tool_events": list(self.events)}
+                "live_tool_events": list(self.events), "flight_schema_omitted": self.flight_schema_omitted}
 
     def display(self, grounded_text):
         sections = [grounded_text]
