@@ -127,7 +127,7 @@ def create_app(chat, *, port=8765, models=None, recorder=None):
         before = recording_snapshot()
         try:
             result = chat.ask(payload.message)
-            response = {**snapshot(), "reply": result.reply,
+            response = {**snapshot(), "reply": result.reply, "sources": getattr(result, "sources", []),
                     "actions": [a.value for a in result.actions],
                     "routing": safe_routing(result.routing),
                     "metrics": [safe_metric(m) for m in result.metrics]}

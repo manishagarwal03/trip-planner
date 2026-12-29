@@ -7,17 +7,24 @@ from pydantic import BaseModel, Field, ValidationError
 from crewai.flow.flow import Flow, listen, router, start
 
 from trip_planner.models.conversation import (
-    Capability, ConversationState, Message, RouterInput, SpecialistInput,
+    Capability, ConversationState, Message, RouterInput, SpecialistInput, Finding,
     TurnDecision, TurnResult, PendingAction, RouterDecision, IntentDecision, ContextExtractionInput, CombinedTurnDecision,
 )
 from trip_planner.services.conversation import (
     apply_context, resolve_route, prune_evidence, validate_discovery, validate_report,
-    supporting_findings, render_discovery, render_report, report_findings, render_direct_reply,
+    supporting_findings, render_discovery, render_report, report_findings, render_direct_reply, merge_retained_report,
 )
 
 
 from trip_planner.services.conversation_policy import (prepare_decision,
-    can_continue_without_context, has_material_context_rejection, blocking_context_rejections)
+    can_continue_without_context, has_material_context_rejection, blocking_context_rejections,
+    partial_context_on_block, context_clarification, can_plan_provisionally)
+from trip_planner.services.conversation_presentation import (
+    candidate_summaries, SourceFootnotes, compact_discovery, compact_report,
+    retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question,
+    missing_itinerary_places, protect_itinerary_budget,
+)
+from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
@@ -32,22 +39,13 @@ class TurnState(BaseModel):
     questions: list[str] = Field(default_factory=list)
     metrics: list[dict] = Field(default_factory=list)
     reply: str = ""
+    sources: list[dict[str, str]] = Field(default_factory=list)
     routing: dict = Field(default_factory=dict)
     resumed: list[PendingAction] = Field(default_factory=list)
 
 
 def _brief(text: str, limit: int = 1400) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
-
-
-def _source_lines(conversation: ConversationState, used_ids: set[str]) -> list[str]:
-    lines = []
-    for evidence in conversation.evidence:
-        if evidence.evidence_id not in used_ids:
-            continue
-        source = evidence.url or evidence.attribution or evidence.provider
-        lines.append(f"- {evidence.evidence_id}: {source}")
-    return lines
 
 
 class ConversationFlow(Flow[TurnState]):
@@ -65,6 +63,8 @@ class ConversationFlow(Flow[TurnState]):
         self._shared_lookups = shared_lookups
         self._display_reply = None
         self._prior_discoveries = []
+        self._prior_itinerary = conversation.reports.get("itinerary")
+        self._prior_context = conversation.context.model_copy(deep=True)
         self.state.conversation = conversation.model_copy(deep=True)
         self.state.message = message
 
@@ -83,6 +83,7 @@ class ConversationFlow(Flow[TurnState]):
                                  for m in state.history[-4:]],
                 candidate_names=[f"{c.city_or_region}, {c.country}" for c in state.discoveries],
                 available_reports=list(state.reports),
+                candidate_summaries=candidate_summaries(state.discoveries),
                 message=self.state.message,
                 current_date=self._today,
                 pending_actions=state.pending_actions,
@@ -102,6 +103,7 @@ class ConversationFlow(Flow[TurnState]):
         extracted = False
         pre_rejected = []
         optional_fallback = False
+        provisional_plan = False
         if split:
             updates = []
             if combined:
@@ -138,9 +140,13 @@ class ConversationFlow(Flow[TurnState]):
                     else:
                         self._block_context(intent, state, "I couldn't confirm the new trip details. Please clarify them.")
                         return
+            provisional_plan = (combined and intent.context_extraction_required
+                and can_plan_provisionally(intent, state.context, self.state.message,
+                                            pre_rejected, updates, state.pending_actions))
             if (intent.context_extraction_required and not updates and not optional_fallback
-                    and not intent.context_extraction_optional):
-                self._block_context(intent, state, "I couldn't confirm any new trip details. Please clarify them.")
+                    and not intent.context_extraction_optional and not provisional_plan):
+                self.state.routing["rejected_updates"] = pre_rejected
+                self._block_context(intent, state, context_clarification(pre_rejected))
                 return
             self._proposal = RouterDecision(
                 **intent.model_dump(exclude={"context_extraction_required", "context_extraction_optional", "replace_trip_location",
@@ -167,33 +173,52 @@ class ConversationFlow(Flow[TurnState]):
                 "replace_trip_location": intent.replace_trip_location,
             })
             rejected = self.state.routing.get("rejected_updates", [])
+            provisional_plan = provisional_plan and can_plan_provisionally(
+                intent, state.context, self.state.message, rejected, updates, state.pending_actions)
             if (intent.context_extraction_required and intent.actions
                     and (blocking_context_rejections(intent, state.context, rejected,
                                                      proposed_context=self.state.decision.context)
                          or (intent.context_extraction_optional
                              and not can_continue_without_context(intent, state.context, rejected, updates)))):
-                # Do not publish a partial material change or dispatch paid
-                # research until the rejected facts are resolved.
-                self._block_context(intent, state,
-                    "Some required trip details could not be confirmed. Please clarify them.")
+                # Keep independent validated facts, but block this request.
+                self._block_context(intent, state, context_clarification(rejected))
                 return
             applied = self.state.routing.get("applied_fields", [])
-            if (combined and intent.material_context_change
+            if (combined and intent.material_context_change and not provisional_plan
                     and (not applied or (intent.actions and not has_material_context_rejection(
                         [{"field": field} for field in applied])))):
-                self._block_context(intent, state, "I couldn't confirm the required trip change. Please clarify it.")
+                self._block_context(intent, state, context_clarification(rejected))
                 return
+            if provisional_plan and (intent.material_context_change or rejected or not applied):
+                self.state.routing["context_provisional_itinerary"] = True
             if intent.context_extraction_optional and rejected and not optional_fallback:
                 optional_fallback = True
                 self.state.routing["context_optional_fallback"] = True
                 self.state.routing["context_extraction_failed"] = True
-            if intent.context_extraction_required and not intent.replace_trip_location and not self.state.decision.actions and not intent.actions:
+            if intent.context_extraction_required and not self.state.decision.actions and not intent.actions and (combined or not intent.replace_trip_location):
                 if self.state.routing.get("applied_fields"):
                     # The acknowledgement reflects only validated changes, not
                     # the Concierge's provisional suggestions.
                     self.state.decision.reply = "I've updated the confirmed trip details."
                     if self.state.routing.get("rejected_updates"):
-                        self.state.decision.reply += " Some proposed details could not be confirmed."
+                        self.state.decision.reply += " " + context_clarification(rejected)
+                        self.state.decision.follow_up_question = None
+                    elif combined and not state.pending_actions:
+                        reply, question = setup_acknowledgement(self.state.decision.context, applied)
+                        self.state.decision.reply = reply
+                        # The Concierge already saw the conversational context.
+                        # Keep its relevant question if it produced one; use the
+                        # missing-fact fallback only when it gave no usable question.
+                        proposed_question = (intent.follow_up_question or "").strip()
+                        self.state.decision.follow_up_question = (
+                            proposed_question if proposed_question.endswith("?")
+                            and proposed_question.count("?") == 1
+                            and len(proposed_question) <= 240 and "\n" not in proposed_question
+                            and not any(proposed_question.casefold() in m.text.casefold() for m in state.history[-4:] if m.role == "assistant")
+                            else question)
+                elif rejected:
+                    self.state.decision.reply = context_clarification(rejected)
+                    self.state.decision.follow_up_question = None
                 elif not self.state.routing.get("rejected_updates") and not self.state.decision.follow_up_question:
                     self.state.decision.reply = "No new trip details were confirmed."
             if intent.replace_trip_location and not any(
@@ -205,15 +230,25 @@ class ConversationFlow(Flow[TurnState]):
         self.state.routing["invalidated_reports"] = apply_context(state, self.state.decision.context)
 
     def _block_context(self, intent, state, reply):
+        kept = []
+        if self.state.decision is not None and isinstance(intent, IntentDecision):
+            context, kept = partial_context_on_block(
+                state.context, self.state.decision.context,
+                self.state.routing.get("applied_fields", []),
+                self.state.routing.get("rejected_updates", []),
+                replacing_location=intent.replace_trip_location)
+            if kept:
+                self.state.routing["invalidated_reports"] = apply_context(state, context)
+                reply = "I've saved the other confirmed details. " + reply
         self._proposal = RouterDecision(execution_type="direct_reply", reply=reply)
         self.state.decision = TurnDecision(context=state.context, reply=reply)
         self.state.resumed = []
         self.state.routing.update({"execution_type": "direct_reply",
-            "context_extraction_required": True, "context_extraction_performed": False,
+            "context_extraction_required": True, "context_extraction_performed": bool(kept),
             "context_extraction_failed": True, "context_optional_fallback": False,
             "context_extraction_optional": intent.context_extraction_optional,
             "proposed_actions": [a.value for a in intent.actions], "requested_actions": [],
-            "applied_fields": [], "resumed_actions": []})
+            "applied_fields": kept, "resumed_actions": []})
 
     @router(extract_context)
     def route_turn(self):
@@ -276,9 +311,103 @@ class ConversationFlow(Flow[TurnState]):
         question = next(iter(self.state.questions), decision.follow_up_question)
         self.state.reply = render_direct_reply(reply, question)
 
+    def _present_research(self, draft, footnotes, *, labels=(), protected=(),
+                          question=None, fallback_question=None, forbidden=(),
+                          eligible=True, skip_reason="restricted_or_incomplete"):
+        """One optional LLM call over only the validated web-generated draft."""
+        state = self.state.conversation
+        answer = draft
+        final_question = question or fallback_question
+        synthesize = getattr(self._runtime, "synthesize", None)
+        # Fail closed if a live lookup was attempted, even if it failed or the
+        # session was not returned. Do not send any provider content again.
+        eligible = (eligible and not any(e.kind not in {"search", "extract"}
+                                         for e in state.evidence)
+                    and not any(m.get("live_content_used") or m.get("agent_live_calls")
+                                or m.get("agent_live_failures") or m.get("failed")
+                                or m.get("research_contract_status") == "incomplete"
+                                or any(m.get("tool_calls", {}).get(k)
+                                       for k in ("maps", "route", "places", "flights", "matrix"))
+                                for m in self.state.metrics))
+        if callable(synthesize) and eligible and draft.strip():
+            # Every anchor comes from the already rendered validated facts.
+            # Do not require text from a report field omitted by that renderer.
+            normalized = lambda s: " ".join(s.casefold().split())
+            protected = [x for x in protected if normalized(x) in normalized(draft)]
+            request = safe_request(state, self.state.message, draft, labels, protected,
+                                   required_question=question or "", forbidden=forbidden)
+            try:
+                result, metric = synthesize(request)
+            except Exception:
+                result, metric = None, {"stage":"chat_synthesis", "synthesis_status":"fallback",
+                    "synthesis_reason":"provider_error", "synthesis_attempts":1,
+                    "unreported_usage_attempts":1, "token_usage":{}}
+            self.state.metrics.append(metric)
+            self.state.routing["synthesis_status"] = metric.get("synthesis_status", "fallback")
+            if result is not None:
+                answer, proposed_question = result
+                final_question = question or proposed_question
+        else:
+            self.state.routing["synthesis_status"] = "skipped"
+            if callable(synthesize):
+                self.state.metrics.append({"stage":"chat_synthesis", "synthesis_status":"skipped",
+                    "synthesis_reason":skip_reason, "synthesis_attempts":0, "token_usage":{},
+                    "elapsed_seconds":0.0})
+        self.state.sources = footnotes.source_items()
+        if final_question and any(final_question.casefold() in m.text.casefold()
+                                  for m in state.history[-4:] if m.role == "assistant") and not question:
+            final_question = None
+        return "\n\n".join(x for x in (strip_citations(answer), final_question) if x)
+
     @listen("specialist_research")
     def research(self):
         state = self.state.conversation
+        footnotes = SourceFootnotes()
+        footnotes.add_evidence(state.evidence)
+        retained = retained_response(self._proposal, state, self._prior_context,
+                                     self.state.routing, footnotes)
+        if retained is not None:
+            reply, reused = retained
+            if self.state.actions != list(self._proposal.actions):
+                reply, reused = "I could not resolve the earlier research request safely.", False
+            self.state.routing.update(retained_view=self._proposal.retained_view,
+                                      research_reused=reused)
+            if reused:
+                self.state.metrics.append({
+                    "stage": f"chat_{self.state.actions[0].value}",
+                    "elapsed_seconds": 0.0, "research_reused": True,
+                    "research_attempts": 0, "token_usage": {}, "tool_calls": {},
+                })
+            else:
+                self.state.actions = []
+                self.state.routing["accepted_actions"] = []
+                self.state.routing["execution_type"] = "clarification"
+            if reused:
+                labels, protected, forbidden = [], [], []
+                if self._proposal.retained_view == "recommend_one":
+                    labels = [self._proposal.selected_candidate]
+                    protected = ["This is a preference-based recommendation, not a confirmed match to every constraint. Availability and total cost still need checking."]
+                    for c in state.discoveries:
+                        candidate = f"{c.city_or_region}, {c.country}"
+                        if candidate.casefold() == self._proposal.selected_candidate.casefold():
+                            continue
+                        forbidden.extend(x for x in (candidate, c.city_or_region, c.country)
+                                         if x.casefold() not in reply.casefold())
+                elif self._proposal.retained_view == "compare":
+                    labels = [f"{c.city_or_region}, {c.country}" for c in state.discoveries
+                              if f"{c.city_or_region}, {c.country}" in reply]
+                    protected = ["These are provisional options; exact availability and total trip cost are not confirmed."]
+                elif self._proposal.retained_view == "recap":
+                    labels, protected = report_anchors(state.reports[self.state.actions[0].value])
+                    protected.append("Here is the earlier research, not a fresh lookup.")
+                # Keep specific unresolved journey facts; do not let synthesis
+                # convert a provisional recommendation to confirmed feasibility.
+                protected += re.findall(r"Still to verify: [^\n]+?\.(?= |\n|$)", reply)
+                self.state.reply = self._present_research(reply, footnotes, labels=labels,
+                                                          protected=protected, forbidden=forbidden)
+            else:
+                self.state.reply = reply
+            return
         sections = []
         advisory = self.state.routing.get("context_advisory_transport", False)
         if advisory:
@@ -288,11 +417,33 @@ class ConversationFlow(Flow[TurnState]):
                 sections.append("I could not save the optional preference. I can still use it in this request; live flight lookups are skipped on this turn.")
             else:
                 sections.append("I could not save the optional preference. I can still research your current request; live Maps and flight lookups are skipped on this turn.")
-        used_ids = set()
+        provisional = self.state.routing.get("context_provisional_itinerary", False)
+        if provisional:
+            sections.append("I can suggest a provisional itinerary using your confirmed trip details. Flight timings and new trip changes are not confirmed.")
+        revision = (Capability.ITINERARY in self.state.actions and bool(re.search(
+            r"\b(?:this|previous|existing) itinerary\b", self.state.message, re.I)))
+        prior_days = []
+        if revision:
+            compatible = (self._prior_context.model_dump(exclude={"itinerary_pace"})
+                          == state.context.model_dump(exclude={"itinerary_pace"}))
+            if compatible and self._prior_itinerary is not None:
+                prior_days = getattr(self._prior_itinerary, "days", [])
+            if not prior_days:
+                sections.append("There is no compatible retained itinerary to revise, so here is a fresh proposal using your latest preferences.")
         questions = list(self.state.questions)
+        # Keep mandatory Flow questions separate from optional model follow-ups.
+        fallback_question = None
+        labels, protected = [], list(sections)
         live_used = False
+        successful_web_sections = 0
+        incomplete = False
         for action in self.state.actions:
             previous = [] if advisory else supporting_findings(state, action)
+            if action == Capability.ITINERARY and prior_days and not advisory:
+                previous += [Finding(title=f"Previous plan (reference only): day {day.day}",
+                    detail=_brief(day.title + ": " + "; ".join(day.activities)
+                                  + ("; " + day.transport_notes if day.transport_notes else ""), 650))
+                    for day in prior_days[:5]]
             try:
                 task_input = SpecialistInput(
                     context=state.context, message=self.state.message,
@@ -306,6 +457,7 @@ class ConversationFlow(Flow[TurnState]):
                 )
                 if task_input.compare_previous_candidates and not task_input.prior_candidates:
                     sections.append("I don't have a retained shortlist to compare. Please name the options you want compared.")
+                    incomplete = True
                     continue
                 policy = self._live_policy
                 if advisory:
@@ -316,6 +468,8 @@ class ConversationFlow(Flow[TurnState]):
                     # disabled on a degraded combined turn.
                     policy = (replace(policy, flights=False)
                               if self.state.routing.get("context_handled_inline") else LiveToolPolicy())
+                if provisional:
+                    policy = LiveToolPolicy()
                 if policy.enabled and self._shared_lookups is not None:
                     report, session, metric = self._runtime.research_with_live_tools(
                         action, task_input, self._shared_lookups, policy, state)
@@ -326,6 +480,7 @@ class ConversationFlow(Flow[TurnState]):
                 transient = bool(live and live.used)
                 live_used = live_used or transient
                 if metric.get("research_contract_status") == "incomplete":
+                    incomplete = True
                     # A generated report is not a verified result. Do not expose
                     # or retain unsupported claims from an incomplete contract.
                     text = "I couldn't complete the requested research. " + guidance(metric.get("research_requirements", {}))
@@ -338,12 +493,16 @@ class ConversationFlow(Flow[TurnState]):
                     continue
                 if not transient and not advisory:
                     state.evidence.extend(session.evidence.values())
+                if not transient:
+                    footnotes.add_evidence(session.evidence.values())
                 if action == Capability.DISCOVERY:
                     report = validate_discovery(report, state.context, session,
                                                 self.state.decision.candidate_limit,
                                                 comparison_candidates=self._prior_discoveries
                                                     if task_input.compare_previous_candidates else None)
-                    rendered = render_discovery(report, state.context, comparison=task_input.compare_previous_candidates)
+                    rendered = (render_discovery(report, state.context, comparison=task_input.compare_previous_candidates)
+                                if transient else compact_discovery(report, state.context, footnotes,
+                                comparison=task_input.compare_previous_candidates))
                     if transient:
                         if not task_input.compare_previous_candidates:
                             state.discoveries = []
@@ -351,8 +510,6 @@ class ConversationFlow(Flow[TurnState]):
                         # A comparison must not erase the original shortlist.
                         if not task_input.compare_previous_candidates:
                             state.discoveries = report.candidates
-                        for c in report.candidates:
-                            used_ids.update(c.evidence_ids)
                 else:
                     prior_ids = {key for f in previous for key in f.evidence_ids}
                     report = validate_report(report, session, prior_ids, ctx=state.context)
@@ -365,13 +522,31 @@ class ConversationFlow(Flow[TurnState]):
                                 or bool(finding.evidence_ids and set(finding.evidence_ids) <= set(prior.evidence_ids))
                             )
                         report.findings = [f for f in report.findings if not repeated(f)]
-                    rendered = render_report(action, report)
+                        if state.reports.get("visa") and not re.search(r"\b(?:visa|entry requirements|immigration)\b", self.state.message, re.I):
+                            report.findings = [f for f in report.findings if not re.search(
+                                r"\b(?:visa|entry requirements|visa-free|immigration)\b", f.title, re.I)]
+                    if action == Capability.ITINERARY and not transient:
+                        missing = missing_itinerary_places(report, state.context.places_of_interest,
+                            require_days=bool(revision and prior_days) or bool(re.search(r"\bitinerary\b", self.state.message, re.I)))
+                        if missing:
+                            incomplete = True
+                            if revision and prior_days:
+                                state.reports["itinerary"] = self._prior_itinerary
+                            sections.append("The proposed plan omitted " + ", ".join(missing)
+                                + ". I have not substituted other destinations for the places you requested. "
+                                "Would you prefer to keep those stops or replace them to reduce travel?")
+                            continue
+                        report = protect_itinerary_budget(report, state.context)
+                    # Preserve full typed research in state, not in unrelated response
+                    # sections. Restricted live output keeps its existing pathway.
+                    display_report = scoped_transport_report(report, self.state.message)
+                    rendered = (render_report(action, report) if transient
+                                else compact_report(action, display_report, footnotes,
+                                    flight_only=action == Capability.TRANSPORT and flight_only_question(self.state.message)))
                     if transient and not advisory:
                         state.reports.pop(action.value, None)
                     elif not transient and not advisory:
-                        state.reports[action.value] = report
-                        for finding in report_findings(report):
-                            used_ids.update(finding.evidence_ids)
+                        state.reports[action.value] = merge_retained_report(state.reports.get(action.value), report)
                 if transient:
                     # Append all current provider sources (and web sources) directly
                     # after the complete grounded section. Never feed it to another Crew.
@@ -383,33 +558,49 @@ class ConversationFlow(Flow[TurnState]):
                         if evidence.evidence_id in cited_prior and evidence.url:
                             live.sources.append(f"- [{evidence.evidence_id}] {evidence.url}")
                     rendered = live.display(rendered)
-                elif advisory:
-                    # Keep ambiguous-turn research out of future confirmed findings.
-                    refs = [f"- {e.evidence_id}: {e.url}" for e in session.evidence.values() if e.url]
-                    if refs:
-                        rendered += "\n\nSources retrieved:\n" + "\n".join(refs)
                 sections.append(rendered)
+                if not transient:
+                    result_labels, result_protected = report_anchors(report if action == Capability.DISCOVERY else display_report)
+                    labels.extend(result_labels)
+                    if action == Capability.ITINERARY:
+                        result_protected.extend(state.context.places_of_interest)
+                    protected.extend(result_protected)
+                    protected.extend(re.findall(r"Still to verify: [^\n]+?\.(?= |\n|$)", rendered))
+                    if ((action == Capability.DISCOVERY and report.candidates)
+                            or (action != Capability.DISCOVERY and report_findings(report))):
+                        successful_web_sections += 1
+                if (action == Capability.DISCOVERY and len(self.state.actions) == 1
+                        and not transient and not advisory and not state.context.destination
+                        and not task_input.compare_previous_candidates and report.candidates
+                        and isinstance(self._intent, CombinedTurnDecision)):
+                    fallback_question = ("Which option would you like to explore further?"
+                                         if len(report.candidates) > 1 else
+                                         "Would you like to explore this destination further?")
                 # Specialists can describe limitations, but cannot schedule
                 # speculative work or inject another unsolicited question.
             except Exception as exc:
+                incomplete = True
                 self.state.metrics.append({"stage": f"chat_{action.value}", "failed": True,
                                            "error_type": type(exc).__name__})
                 sections.append(f"I couldn't complete {action.value} research on this turn. "
                                 "You can retry or ask a narrower question.")
-        sources = _source_lines(state, used_ids)
-        if sources:
-            sections.append("Sources retrieved (not independent verification):\n" + "\n".join(sources))
         question = next(iter(questions), None)
-        if question:
-            sections.append(question)
-        reply = "\n\n".join(sections)
+        draft = "\n\n".join(sections)
         if live_used:
-            self._display_reply = reply
+            # Exactly the existing provider display/attribution/retention path.
+            # No synthesis call, even for a mixed web + live turn.
+            self._display_reply = "\n\n".join(x for x in (draft, footnotes.footer(), question) if x)
             self.state.routing["specialist_live_lookup"] = True
             self.state.routing["response_mode_applied"] = "llm_synthesis"
+            self.state.routing["synthesis_status"] = "skipped"
             self.state.reply = "Live specialist results were displayed; provider content is not retained."
         else:
-            self.state.reply = reply
+            self.state.reply = self._present_research(
+                draft, footnotes, labels=labels, protected=protected, question=question,
+                fallback_question=fallback_question,
+                eligible=bool(successful_web_sections and not incomplete and not advisory
+                              and not self.state.routing.get("context_extraction_failed")),
+            )
         prune_evidence(state)
 
 
@@ -466,7 +657,7 @@ class TripConversation:
         self.state.history.extend([Message(role="user", text=message),
                                    Message(role="assistant", text=flow.state.reply)])
         self.state.history = self.state.history[-12:]
-        return TurnResult(reply=flow._display_reply or flow.state.reply, actions=flow.state.actions,
+        return TurnResult(reply=flow._display_reply or flow.state.reply, sources=flow.state.sources, actions=flow.state.actions,
                           routing=flow.state.routing, metrics=flow.state.metrics + [{
                               "stage": "turn", "elapsed_seconds": round(perf_counter() - started, 3),
                           }])

@@ -1,0 +1,333 @@
+"""Render validated conversational research without a second model call.
+
+Keep generated reports and evidence identifiers untouched in memory.
+Only presentation is shortened. Live-provider results use their existing
+display/attribution path, not this web-only presentation module.
+"""
+from urllib.parse import urlsplit
+import re
+
+from trip_planner.models.conversation import Capability
+from trip_planner.models.discovery import DiscoveryReport
+from trip_planner.models.hotel import HotelResearchReport
+from trip_planner.models.plan import ItineraryReport
+from trip_planner.models.transportation import TransportationReport
+from trip_planner.services.candidate_validation import normalize_country, normalize_text
+from trip_planner.services.conversation_policy import excluded_keys
+from trip_planner.services.conversation import report_findings
+
+
+def candidate_summaries(candidates):
+    """Bounded generated facts for the existing Concierge, not raw web evidence."""
+    return [{
+        "name": f"{c.city_or_region}, {c.country}",
+        "rationale": c.rationale[:350],
+        "experiences": [x[:100] for x in c.relevant_experiences[:3]],
+        "max_flight_hours_estimate": c.estimated_max_flight_hours,
+        "nonstop_indicated": c.nonstop,
+        "drive_hours_estimate": c.estimated_drive_hours,
+        "related_sources_retrieved": bool(c.evidence_ids),
+    } for c in candidates[:5]]
+
+
+class SourceFootnotes:
+    """Number relevant web citations in display order; never display internal IDs."""
+
+    def __init__(self):
+        self._refs = {}
+        self._sources = {}
+
+    def add_evidence(self, evidence):
+        for item in evidence:
+            if item.kind not in {"search", "extract"} or not item.url:
+                continue
+            try:
+                url = urlsplit(item.url)
+                if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password:
+                    continue
+            except ValueError:
+                continue
+            self._sources[item.evidence_id] = item
+
+    def cite(self, ids):
+        numbers = []
+        for eid in ids:
+            if eid not in self._sources:
+                continue
+            item = self._sources[eid]
+            # Same URL may be retrieved for multiple tasks.
+            if item.url not in self._refs:
+                self._refs[item.url] = (len(self._refs) + 1, item)
+            numbers.append(self._refs[item.url][0])
+        return " " + " ".join(f"[{i}]" for i in dict.fromkeys(numbers)) if numbers else " (unverified)"
+
+    def source_items(self):
+        """Related web research for this draft, not assertion-level attribution."""
+        return [{"title": " ".join((item.title or urlsplit(item.url).hostname or "Source").split())[:120],
+                 "url": item.url} for _, item in self._refs.values()]
+
+    def footer(self, used_ids=None):
+        refs = [(number, item) for number, item in self._refs.values()
+                if used_ids is None or number in used_ids]
+        if not refs:
+            return ""
+        lines = ["**Sources** (related information; applicability still needs verification)"]
+        for number, item in refs:
+            title = " ".join((item.title or urlsplit(item.url).hostname or "Source").split())[:120]
+            # The UI already handles plain HTTPS links, including escaping.
+            lines.append(f"- [{number}] {title} — {item.url}")
+        return "\n".join(lines)
+
+
+def _limits(items):
+    """Do not truncate safety conditions or remove unknowns; de-duplicate."""
+    return "\n".join("- " + text.strip() for text in dict.fromkeys(items) if text.strip())
+
+
+def _candidate_gaps(c, ctx):
+    gaps = []
+    if not c.evidence_ids:
+        gaps.append("related source evidence")
+    if ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is None:
+        gaps.append("flight duration in both directions")
+    if ctx.constraints.direct_flights_only and c.nonstop is not True:
+        gaps.append("nonstop connectivity")
+    if ctx.max_drive_hours is not None and c.estimated_drive_hours is None:
+        gaps.append("driving duration")
+    if ctx.travel_scope and not ctx.origin_country:
+        gaps.append("geographic eligibility")
+    if ctx.notes:
+        gaps.append("additional stated requirements")
+    return gaps
+
+
+def _candidate_detail(c, ctx, footnotes, *, recommendation=False, comparison=False):
+    gaps = _candidate_gaps(c, ctx)
+    transport_uncertain = any(x in gaps for x in ("flight duration in both directions", "nonstop connectivity",
+                                                   "driving duration"))
+    reason = c.rationale
+    if transport_uncertain and re.search(r"\b(?:flight|fly|nonstop|direct|driv\w*|road|hours?|hrs?|minutes?|mins?)\b", reason, re.I):
+        # Keep the same conservative rationale filtering as legacy presentation.
+        reason = ""
+    experiences = "; ".join(c.relevant_experiences[:3])
+    lines = [reason] if reason else []
+    if comparison and c.comparison_rationale and not (transport_uncertain and re.search(r"\b(?:flight|fly|nonstop|direct|driv\w*|road|hours?|hrs?|minutes?|mins?)\b", c.comparison_rationale, re.I)):
+        lines.append(c.comparison_rationale)
+    if experiences:
+        lines.append("Highlights: " + experiences + ".")
+    if c.nonstop is True:
+        lines.append("Nonstop route indicated.")
+    if c.estimated_max_flight_hours is not None:
+        lines.append(f"Source-reported maximum flight duration: {c.estimated_max_flight_hours:g}h (check both directions).")
+    if c.estimated_drive_hours is not None:
+        lines.append(f"Source-reported drive estimate: {c.estimated_drive_hours:g}h (not live traffic).")
+    if gaps:
+        lines.append("Still to verify: " + ", ".join(gaps) + ".")
+    if c.feasibility_questions:
+        lines.append("Checks: " + "; ".join(c.feasibility_questions) + ".")
+    return " ".join(lines) + footnotes.cite(c.evidence_ids + c.duration_evidence_ids
+                                         + c.nonstop_evidence_ids + c.drive_evidence_ids)
+
+
+def compact_discovery(report, ctx, footnotes, *, comparison=False, recommendation=False):
+    candidates = report.candidates[:1] if recommendation else report.candidates
+    if not candidates:
+        return "I couldn't identify a suitable option within the current research limits." + (
+            "\n\n" + _limits(report.limitations) if report.limitations else "")
+    lines = []
+    if recommendation:
+        lines.append(f"**My provisional recommendation: {candidates[0].city_or_region}, {candidates[0].country}.**")
+        lines.append(_candidate_detail(candidates[0], ctx, footnotes, recommendation=True))
+    else:
+        if comparison and len(candidates) > 1:
+            lines.append(f"**Best provisional fit: {candidates[0].city_or_region}, {candidates[0].country}.**")
+        for i, c in enumerate(candidates, 1):
+            lines.append(f"**{i}. {c.city_or_region}, {c.country}**\n" + _candidate_detail(c, ctx, footnotes, comparison=comparison))
+    lines.append("These are provisional options; exact availability and total trip cost are not confirmed."
+                 if not recommendation else "This is a preference-based recommendation, not a confirmed match to every constraint. Availability and total cost still need checking.")
+    if report.limitations:
+        lines.append(_limits(report.limitations))
+    return "\n\n".join(lines)
+
+
+def flight_only_question(message):
+    return bool(re.search(r"\b(?:flights?|airfares?|airlines?)\b", message, re.I)
+                and not re.search(r"\b(?:rent(?:al|ing)?|road|driv\w*|transfer|taxi|metro|hotel|visa|itinerary|getting around)\b", message, re.I))
+
+
+def scoped_transport_report(report, message):
+    """Display projection only; the complete validated report stays in state."""
+    if not isinstance(report, TransportationReport) or not flight_only_question(message):
+        return report
+    def relevant(text):
+        return bool(re.search(r"\b(?:flight|flights|airfare|airfares|airline|airlines|fare|fares|nonstop|non-stop|airport|baggage|seat availability|timetable|schedule)\b", text, re.I)
+                    and not re.search(r"\b(?:road|driving|rental|visa|entry|hotel|local transport|taxi|mountain)\b", text, re.I))
+    return report.model_copy(update={
+        "primary_options": [x for x in report.primary_options if x.mode.value == "flight"],
+        "local_mobility_options": [], "regional_journeys": [], "restrictions": [
+            f for f in report.restrictions if relevant(f.title)],
+        "findings": [f for f in report.findings if relevant(f.title)],
+        "limitations": [v for v in report.limitations if not re.search(
+            r"\b(?:road|driving|rental|maps|mapping|mountain|visa|hotel)\b", v, re.I)]
+    })
+
+
+def compact_report(action, report, footnotes, *, flight_only=False):
+    """Render task-specific data; no extra summarizer or evidence revalidation."""
+    titles = {"transport": "Getting around", "hotel": "Where to stay",
+              "visa": "Visa and entry", "itinerary": "Suggested itinerary"}
+    lines = [f"**{'Flights' if action == Capability.TRANSPORT and flight_only else titles[action.value]}**"]
+    if isinstance(report, HotelResearchReport) and report.hotels:
+        for h in report.hotels:
+            def status(v):
+                return "indicated" if v is True else "not indicated" if v is False else "not verified"
+            facts = (f"Family-friendly: {status(h.family_friendly)} · Parking: {status(h.parking_available)}"
+                     f" · Vegetarian breakfast: {status(h.vegetarian_breakfast)}.")
+            details = [h.rationale, facts]
+            if h.amenities:
+                details.append("Other relevant amenities: " + "; ".join(h.amenities) + ".")
+            if h.estimated_nightly_price is not None and h.price_basis:
+                details.append(f"Indicative nightly price: {h.estimated_nightly_price.currency} {h.estimated_nightly_price.amount} ({h.price_basis}); availability unconfirmed.")
+            if h.limitations:
+                details.append(" ".join(h.limitations))
+            lines.append(f"**{h.name}** — {h.location}\n" + "\n".join(details) + footnotes.cite(h.evidence_ids + h.price_evidence_ids))
+        lines.append("Confirm amenities and room availability for your dates before booking.")
+    elif isinstance(report, ItineraryReport) and report.days:
+        lines.append("Provisional plan; confirm opening hours and travel conditions. Without confirmed flight times, keep arrival and departure activities flexible.")
+        for day in report.days:
+            activities = "\n".join("- " + a for a in day.activities)
+            detail = [activities, ("Travel: " + day.transport_notes) if day.transport_notes else "",
+                      ("Note: " + "; ".join(day.considerations)) if day.considerations else ""]
+            lines.append(f"**Day {day.day}: {day.title}**\n" + "\n".join(x for x in detail if x) + footnotes.cite(day.evidence_ids))
+        # Preserve material findings, including missing research and evidence;
+        # task is instructed not to duplicate the schedule in these fields.
+        for f in report.findings:
+            lines.append(f"**{f.title}** — {f.detail}" + footnotes.cite(f.evidence_ids))
+    else:
+        if action == Capability.VISA:
+            lines.append("Preliminary guidance; confirm current entry conditions with the official authority before travel.")
+        if action == Capability.TRANSPORT and not flight_only:
+            lines.append("Route estimates and rental restrictions are provisional; check the operator and official road conditions before travel.")
+        findings = report_findings(report)
+        if isinstance(report, TransportationReport) and report.regional_journeys:
+            names = {f"{j.origin} → {j.destination}" for j in report.regional_journeys}
+            findings = sorted(findings, key=lambda f: f.title not in names)
+        for f in findings:
+            lines.append(f"**{f.title}** — {f.detail}" + footnotes.cite(f.evidence_ids))
+        if not findings:
+            lines.append("No usable findings were returned within the research limits.")
+    if report.limitations:
+        lines.append(_limits(report.limitations))
+    return "\n\n".join(lines)
+
+
+def missing_itinerary_places(report, places, *, require_days=False):
+    """Require named requested places in actual day content, not in caveats."""
+    if not isinstance(report, ItineraryReport):
+        return []
+    if not report.days:
+        return list(places) if require_days else []
+    text = " ".join(" ".join([day.title, *day.activities, day.transport_notes or ""])
+                    for day in report.days).casefold()
+    return [p for p in places if not re.search(r"(?<!\w)" + re.escape(p.casefold()) + r"(?!\w)", text)]
+
+
+def protect_itinerary_budget(report, context):
+    """No invented price allocations. Disclose the budget and missing confirmation."""
+    if not isinstance(report, ItineraryReport) or not report.days or not context.constraints.total_budget:
+        return report
+    budget = context.constraints.total_budget
+    note = (f"Your total budget is {budget.currency} {budget.amount:,}. "
+            "Confirm combined flights, accommodation, local transport, meals and activities "
+            "before deciding whether this plan fits your budget.")
+    return report.model_copy(update={"limitations": list(dict.fromkeys([*report.limitations, note]))})
+
+
+def retained_response(proposal, state, prior_context, routing, footnotes):
+    """Return (reply, reused) or None for the ordinary research path.
+
+    The model chooses the outcome; policy checks the exact retained objects.
+    Never authorize a fresh or paid lookup from a missing/ambiguous reuse request.
+    """
+    view = getattr(proposal, "retained_view", "")
+    if not view:
+        return None
+    if (state.context != prior_context or routing.get("applied_fields")
+            or routing.get("rejected_updates") or routing.get("context_extraction_failed")
+            or routing.get("context_advisory_transport") or routing.get("resumed_actions")
+            or state.pending_actions):
+        return ("Trip details have changed or remain unresolved. I need updated research before relying on the previous results.", False)
+    actions = getattr(proposal, "actions", [])
+    if len(actions) != 1:
+        return ("I couldn't identify which earlier research to use.", False)
+    action = actions[0]
+    if view in {"recommend_one", "compare"} and action == Capability.DISCOVERY:
+        ctx = state.context
+        candidates = [c for c in state.discoveries if
+            normalize_country(c.country) not in excluded_keys(ctx.constraints.excluded_countries)
+            and not (ctx.travel_scope and ctx.origin_country and
+                     (normalize_country(c.country) == normalize_country(ctx.origin_country)) != (ctx.travel_scope == "domestic"))
+            and not (ctx.constraints.direct_flights_only and c.nonstop is False)
+            and not (ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is not None
+                     and c.estimated_max_flight_hours > ctx.constraints.max_flight_hours)
+            and not (ctx.max_drive_hours is not None and c.estimated_drive_hours is not None
+                     and c.estimated_drive_hours > ctx.max_drive_hours)]
+        if view == "recommend_one":
+            choice = normalize_text(getattr(proposal, "selected_candidate", ""))
+            matches = [c for c in candidates if normalize_text(f"{c.city_or_region}, {c.country}") == choice]
+            if len(matches) != 1:
+                return ("I couldn't identify one supported choice from the retained shortlist. Would you like me to refresh the shortlist?", False)
+            candidates = matches
+        if not candidates:
+            return ("There is no compatible retained shortlist. Would you like me to research destinations?", False)
+        text = compact_discovery(DiscoveryReport(candidates=candidates), ctx, footnotes,
+                                 recommendation=view == "recommend_one")
+        return (text, True)
+    if view == "recap" and action in {Capability.TRANSPORT, Capability.HOTEL, Capability.ITINERARY}:
+        report = state.reports.get(action.value)
+        if report is not None and report.report_type == action.value:
+            return ("Here is the earlier research, not a fresh lookup.\n\n"
+                    + compact_report(action, report, footnotes), True)
+    return ("I don't have compatible retained research for that request. Would you like a fresh lookup?", False)
+
+
+def setup_acknowledgement(ctx, fields):
+    """One next question from missing validated facts; no new research intent."""
+    parts = []
+    if "origin" in fields and ctx.origin:
+        parts.append(f"departing from {ctx.origin}")
+    if "duration_days" in fields and ctx.duration_days:
+        parts.append(f"{ctx.duration_days}-day trip")
+    if {"destination", "destination_country"} & set(fields) and ctx.destination:
+        parts.append(f"destination: {ctx.destination}")
+    if {"adults", "children_count", "children_ages", "party_size"} & set(fields) and ctx.travellers:
+        t = ctx.travellers
+        if t.adults is not None and t.children_count is not None:
+            parts.append(f"{t.adults} adult{'s' if t.adults != 1 else ''} and {t.children_count} {'child' if t.children_count == 1 else 'children'}")
+    if "total_budget" in fields and ctx.constraints.total_budget:
+        b = ctx.constraints.total_budget
+        parts.append(f"total budget {b.currency} {b.amount:,}")
+    if "preferred_activities" in fields and ctx.preferences.preferred_activities:
+        parts.append("interests: " + ", ".join(ctx.preferences.preferred_activities))
+    if "dietary_preferences" in fields and ctx.preferences.dietary_preferences:
+        parts.append("diet: " + ", ".join(ctx.preferences.dietary_preferences))
+    reply = "Got it — " + "; ".join(parts) + "." if parts else "I've updated the confirmed trip details."
+    if not ctx.origin:
+        question = "Where will you be travelling from?"
+    elif not ctx.duration_days:
+        question = "How many days are you planning to travel?"
+    elif ctx.travellers is None and ctx.party_size is None:
+        question = "Who will be travelling with you?"
+    elif ctx.constraints.total_budget is None and not ctx.destination:
+        question = "What is your approximate total trip budget?"
+    elif not ctx.destination and not ctx.preferences.preferred_activities:
+        question = "What types of experiences does your family enjoy?" if ctx.preferences.travel_style == "family" else "What types of experiences do you enjoy?"
+    elif not ctx.destination:
+        question = "Do you have any travel-time limits or countries you want to exclude?"
+        if ctx.constraints.max_flight_hours is not None or ctx.max_drive_hours is not None or ctx.constraints.excluded_countries:
+            question = "Would you like me to recommend destinations using these details?"
+    elif not ctx.start_date and not ctx.travel_window:
+        question = "When are you thinking of travelling?"
+    else:
+        question = None
+    return reply, question

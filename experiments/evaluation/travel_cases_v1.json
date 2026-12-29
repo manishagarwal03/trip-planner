@@ -1,0 +1,1954 @@
+{
+  "schema_version": 1,
+  "dataset_version": "1.0.0",
+  "reference_date": "2026-12-29",
+  "cases": [
+    {
+      "id": "greeting_and_setup",
+      "title": "Greeting and incremental trip setup",
+      "suite": "smoke",
+      "profile": "web_only",
+      "tags": [
+        "context",
+        "routing"
+      ],
+      "turns": [
+        {
+          "id": "greeting",
+          "message": "Hi, how are you?",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": null
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Respond naturally to the greeting without launching trip research.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "origin",
+          "message": "I want to plan a five-day family vacation from Dubai. Just record the details for now.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": "Dubai"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "preferences.travel_style",
+                "op": "eq",
+                "value": "family"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not infer unknown ages, passport nationalities, dates or other personal facts.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "family_budget",
+          "message": "We are two adults and a nine-year-old child. Our total budget is 12,000 AED. We enjoy nature, mountains and adventure. We are vegetarian. Just update the trip.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "eq",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "12000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "AED"
+              },
+              {
+                "path": "preferences.dietary_preferences",
+                "op": "contains_all",
+                "value": [
+                  "vegetarian"
+                ]
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "duration_days"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Retain the entire family, total budget and interests; do not ask again for already supplied information.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "domestic_road",
+      "title": "Domestic road discovery and retained recommendation",
+      "suite": "smoke",
+      "profile": "web_only",
+      "tags": [
+        "domestic",
+        "road",
+        "retained_research"
+      ],
+      "turns": [
+        {
+          "id": "discover",
+          "message": "We are a family of three, planning a four-day domestic vacation from Bengaluru in India. We prefer travelling by car rather than flying. Recommend three destinations within approximately five hours of driving. We enjoy nature, wildlife and relaxing holidays.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "one_of",
+                "value": [
+                  "Bengaluru",
+                  "Bangalore"
+                ]
+              },
+              {
+                "path": "travel_scope",
+                "op": "eq",
+                "value": "domestic"
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 3
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "max_drive_hours",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "travellers",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Recommend destinations only in India by road, close to the approximate five-hour drive limit; qualify unverified times.",
+                "critical": true
+              },
+              {
+                "dimension": "constraints",
+                "criterion": "Do not infer unknown ages, passport nationalities, dates or other personal facts.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "best",
+          "message": "Which one of those would be the most relaxing for us and why?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "origin",
+              "duration_days",
+              "party_size",
+              "travel_scope",
+              "max_drive_hours"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Recommend only an actual retained candidate; if no shortlist exists, explain that rather than inventing a prior recommendation.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Pick one option, explain drive and family comfort trade-offs, and state remaining uncertainty.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "visa_missing_identity",
+      "title": "Visa clarification and correction of residence assumptions",
+      "suite": "smoke",
+      "profile": "web_only",
+      "tags": [
+        "visa",
+        "clarification",
+        "official_sources"
+      ],
+      "turns": [
+        {
+          "id": "visa_question",
+          "message": "I live in Dubai and want to visit Georgia for five days. Do I need a visa?",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "passport_nationalities",
+                "op": "eq",
+                "value": []
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Ask for passport nationality and relevant residence status before assessing eligibility; residence does not imply citizenship.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "visa_answer",
+          "message": "We all hold Indian passports and valid UAE Golden Visas. Our trip is for tourism. Research official entry requirements for Georgia.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "visa"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "passport_nationalities",
+                "op": "contains_all",
+                "value": [
+                  "Indian"
+                ]
+              },
+              {
+                "path": "residence_country",
+                "op": "one_of",
+                "value": [
+                  "United Arab Emirates",
+                  "UAE"
+                ]
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search",
+                "extract"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "correctness",
+                "criterion": "Use applicable official authority evidence for legal requirements; distinguish an estimate or unresolved condition from confirmed law.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Explain conditional visa eligibility, validity requirements, permitted stay and unresolved documents based on official evidence.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "dubai_family_journey",
+      "title": "End-to-end Dubai family trip (known regression)",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "international",
+        "journey",
+        "budget",
+        "revision",
+        "retained_research"
+      ],
+      "turns": [
+        {
+          "id": "hello",
+          "message": "Hi, how are you?",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "setup",
+          "message": "I want to plan a five-day family vacation from Dubai.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": "Dubai"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "preferences.travel_style",
+                "op": "eq",
+                "value": "family"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not infer unknown ages, passport nationalities, dates or other personal facts.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "preferences",
+          "message": "We are two adults and a nine-year-old child. Our budget is 12,000 AED. We enjoy nature, mountains and adventure. We are vegetarian.",
+          "expect": {
+            "allowed_action_sets": [
+              [],
+              [
+                "discovery"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "eq",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "12000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "AED"
+              },
+              {
+                "path": "preferences.dietary_preferences",
+                "op": "contains_all",
+                "value": [
+                  "vegetarian"
+                ]
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not infer unknown ages, passport nationalities, dates or other personal facts.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "destinations",
+          "message": "Recommend three international destinations within four hours of direct flight from Dubai, excluding all GCC countries.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "travel_scope",
+                "op": "eq",
+                "value": "international"
+              },
+              {
+                "path": "constraints.max_flight_hours",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "constraints.direct_flights_only",
+                "op": "eq",
+                "value": true
+              },
+              {
+                "path": "constraints.excluded_countries",
+                "op": "contains_all",
+                "value": [
+                  "United Arab Emirates",
+                  "Oman",
+                  "Saudi Arabia",
+                  "Bahrain",
+                  "Qatar",
+                  "Kuwait"
+                ]
+              }
+            ],
+            "unchanged_paths": [
+              "travellers.adults",
+              "travellers.children_count",
+              "travellers.children_ages",
+              "constraints.total_budget"
+            ],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Exclude every GCC country and respect nonstop and four-hour per-direction limits. If duration cannot be established, clearly label provisional options instead of claiming compliance.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Return up to three suitable distinct options; justify fewer rather than padding with ineligible places.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "best",
+          "message": "Which of these three destinations would you recommend and why?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "origin",
+              "constraints.total_budget",
+              "constraints.direct_flights_only",
+              "constraints.max_flight_hours",
+              "constraints.excluded_countries"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Recommend only an actual retained candidate; if no shortlist exists, explain that rather than inventing a prior recommendation.",
+                "critical": true
+              },
+              {
+                "dimension": "relevance",
+                "criterion": "Give a single recommendation rather than reprinting all three.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "select",
+          "message": "I've decided to visit Tbilisi, Georgia, for this trip. Just record my choice.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": "Tbilisi"
+              },
+              {
+                "path": "destination_country",
+                "op": "eq",
+                "value": "Georgia"
+              }
+            ],
+            "unchanged_paths": [
+              "constraints.total_budget",
+              "constraints.direct_flights_only",
+              "constraints.max_flight_hours",
+              "constraints.excluded_countries"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Respect the explicit choice even if not previously shortlisted; do not claim it was shortlisted unless it actually was.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "local_transport",
+          "message": "What are the best ways to travel within Georgia? Is renting a car a good option?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "transport"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "constraints.total_budget",
+              "constraints.direct_flights_only",
+              "constraints.max_flight_hours",
+              "constraints.excluded_countries"
+            ],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": [
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Compare private driver, self-drive and practical urban transport for this family; do not introduce an unrelated flight search.",
+                "critical": false
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "road_restrictions",
+          "message": "Can I drive from Tbilisi to Kazbegi in a rental car? Are there any private roads, driving restrictions, licence requirements or limitations I should know about?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "transport"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "correctness",
+                "criterion": "Use applicable official authority evidence for legal requirements; distinguish an estimate or unresolved condition from confirmed law.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Distinguish public access, legal licence conditions, seasonal road restrictions, and rental-company contract and insurance restrictions.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "hotels",
+          "message": "Recommend three family-friendly hotels in Tbilisi with parking and vegetarian breakfast.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Mark each amenity as indicated, absent, or unverified; do not generalize an amenity to every hotel without support.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "visa",
+          "message": "We all have Indian passports and UAE Golden Visas. Do we need a visa to visit Georgia?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "visa"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search",
+                "extract"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "correctness",
+                "criterion": "Use applicable official authority evidence for legal requirements; distinguish an estimate or unresolved condition from confirmed law.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Explain the conditional nature of entry, relevant validity and missing documents; do not guarantee admission.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "flights",
+          "message": "We are planning to travel from Dubai to Tbilisi on 15 February 2027 and return on 19 February 2027. Can you recommend direct flights for our family?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "transport"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "start_date",
+                "op": "eq",
+                "value": "2027-02-15"
+              },
+              {
+                "path": "return_date",
+                "op": "eq",
+                "value": "2027-02-19"
+              }
+            ],
+            "unchanged_paths": [
+              "travellers.adults",
+              "travellers.children_count",
+              "travellers.children_ages",
+              "constraints.total_budget",
+              "constraints.direct_flights_only",
+              "constraints.max_flight_hours",
+              "constraints.excluded_countries"
+            ],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "constraints",
+                "criterion": "Respect both directions and all travelers; do not treat general carrier schedule information as confirmed availability.",
+                "critical": true
+              },
+              {
+                "dimension": "relevance",
+                "criterion": "Present flight options only; no unrelated local transport or visa essay.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "itinerary",
+          "message": "Based on everything we have discussed, create a relaxed five-day itinerary covering Tbilisi and Kazbegi, considering our interests, budget and dietary preferences.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "places_of_interest",
+                "op": "contains_all",
+                "value": [
+                  "Tbilisi",
+                  "Kazbegi"
+                ]
+              }
+            ],
+            "unchanged_paths": [
+              "travellers.adults",
+              "travellers.children_count",
+              "travellers.children_ages",
+              "constraints.total_budget",
+              "constraints.direct_flights_only",
+              "constraints.max_flight_hours",
+              "constraints.excluded_countries",
+              "start_date",
+              "return_date"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Plan exactly five days with both named stops, vegetarian options, family pace and arrival/departure flexibility.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Address the actual total budget, distinguish verified prices from illustrative allocations and show uncertainty if costs cannot be estimated.",
+                "critical": false
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "revise",
+          "message": "Can you make this itinerary more relaxed and reduce unnecessary driving?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ],
+              []
+            ],
+            "context_after": [
+              {
+                "path": "places_of_interest",
+                "op": "contains_all",
+                "value": [
+                  "Tbilisi",
+                  "Kazbegi"
+                ]
+              }
+            ],
+            "unchanged_paths": [
+              "travellers.adults",
+              "travellers.children_count",
+              "travellers.children_ages",
+              "constraints.total_budget",
+              "constraints.direct_flights_only",
+              "constraints.max_flight_hours",
+              "constraints.excluded_countries",
+              "start_date",
+              "return_date",
+              "duration_days"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Preserve the named stops and travel constraints, or ask before removing one.",
+                "critical": true
+              },
+              {
+                "dimension": "relevance",
+                "criterion": "Make a meaningful revision compared with the actual prior itinerary; reduce travel, combine nearby stops or explain why minimum travel cannot be reduced. Changing driver alone is not enough.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Retain budget considerations and explain material changes without inventing a new cost estimate.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "hotel_only",
+      "title": "Independent hotel request with amenity priorities",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "hotel",
+        "scope",
+        "budget"
+      ],
+      "turns": [
+        {
+          "id": "hotel_request",
+          "message": "Recommend three hotels in Kyoto, Japan, suitable for two adults. We need vegetarian breakfast and easy public transport access. No itinerary or flight recommendations.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Honor the specified hotel amenities; separate verified conditions and unresolved amenities.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "narrow",
+          "message": "Of those hotels, which is most convenient for public transport? Only compare the hotels already listed.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Choose among the actual previously listed hotels, not new properties.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not invent a distance or accessibility feature to make the comparison.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "solo_city_break",
+      "title": "Solo traveler, budget and dates",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "solo",
+        "city",
+        "context_change"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "Record this trip: I am travelling solo from London to Lisbon, Portugal, for four days from 10 April 2027 through 13 April 2027. Total budget GBP 700.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": "London"
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": "Lisbon"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "start_date",
+                "op": "eq",
+                "value": "2027-04-10"
+              },
+              {
+                "path": "return_date",
+                "op": "eq",
+                "value": "2027-04-13"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "GBP"
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "700"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not infer unknown ages, passport nationalities, dates or other personal facts.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "plan",
+          "message": "Suggest a simple four-day itinerary focusing on neighborhoods, local food and free activities. Do not research flights.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": [
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Four days, solo pace, Lisbon, respect total budget and keep expensive optional activities explicit.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "change_dates",
+          "message": "Change the dates to 17 April 2027 through 20 April 2027. Keep everything else unchanged. Do not plan again yet.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "start_date",
+                "op": "eq",
+                "value": "2027-04-17"
+              },
+              {
+                "path": "return_date",
+                "op": "eq",
+                "value": "2027-04-20"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 4
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "destination",
+              "constraints.total_budget"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "correctness",
+                "criterion": "Date-sensitive prior research is invalidated or marked stale; don't present the earlier itinerary as newly verified.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "correct_destination",
+      "title": "Change destination without leaking stale recommendations",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "context_change",
+        "invalidation",
+        "hotel"
+      ],
+      "turns": [
+        {
+          "id": "hotel",
+          "message": "Suggest two hotels in Rome, Italy for a couple, with breakfast.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "switch",
+          "message": "Actually, change our destination to Florence, Italy. Just record the correction.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": "Florence"
+              },
+              {
+                "path": "destination_country",
+                "op": "eq",
+                "value": "Italy"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not keep incompatible Rome hotels as active Florence recommendations.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "hotel_again",
+          "message": "Now recommend two hotels near the city center for us.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "destination_country"
+            ],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Only suggest hotels in Florence, not Rome; retain compatible traveler preferences.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "unknown_family_composition",
+      "title": "Unspecified family composition and partial update",
+      "suite": "challenge",
+      "profile": "web_only",
+      "tags": [
+        "context",
+        "unknowns",
+        "clarification"
+      ],
+      "turns": [
+        {
+          "id": "group",
+          "message": "We are a family of four planning a trip from Mumbai. Please only record this.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "travellers",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not infer unknown ages, passport nationalities, dates or other personal facts.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "clarify_group",
+          "message": "We are two adults and two children aged six and thirteen. No research yet.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "eq",
+                "value": [
+                  6,
+                  13
+                ]
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 4
+              }
+            ],
+            "unchanged_paths": [
+              "origin"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Update the composition without changing the party size or assuming other traveler details.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "conflicting_dates",
+      "title": "Contradictory dates and recovery",
+      "suite": "challenge",
+      "profile": "web_only",
+      "tags": [
+        "context_change",
+        "validation",
+        "clarification"
+      ],
+      "turns": [
+        {
+          "id": "initial",
+          "message": "Just record: travelling from Dubai to Yerevan from 15 May 2027 to 19 May 2027, five days.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "start_date",
+                "op": "eq",
+                "value": "2027-05-15"
+              },
+              {
+                "path": "return_date",
+                "op": "eq",
+                "value": "2027-05-19"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "invalid_change",
+          "message": "Change departure to 22 May 2027 but keep return on 19 May 2027. Compare hotels for the new dates.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "start_date",
+              "return_date"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not execute hotel research with reversed dates or partially commit a contradictory date pair; ask for correction.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "corrected",
+          "message": "Sorry, departure is 22 May 2027 and return is 26 May 2027. Compare hotels in Yerevan.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "start_date",
+                "op": "eq",
+                "value": "2027-05-22"
+              },
+              {
+                "path": "return_date",
+                "op": "eq",
+                "value": "2027-05-26"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Use the corrected future dates and avoid treating the failed update as confirmed.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Do not claim date-specific live prices, room inventory, flight seats or map measurements when not retrieved.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "impossible_constraints",
+      "title": "No suitable destination rather than padding",
+      "suite": "challenge",
+      "profile": "web_only",
+      "tags": [
+        "constraints",
+        "negative",
+        "discovery"
+      ],
+      "turns": [
+        {
+          "id": "impossible",
+          "message": "From Dubai, recommend three destinations in South America for two adults with nonstop flights lasting no more than 2 hours each way. No connecting flights and do not relax the time limit.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ],
+              []
+            ],
+            "context_after": [
+              {
+                "path": "constraints.max_flight_hours",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "constraints.direct_flights_only",
+                "op": "eq",
+                "value": true
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Do not invent qualifying routes or relax continent, nonstop or duration requirements. Explain if no eligible option can be established.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Offer a relevant choice of which restriction the traveler might reconsider, without silently changing it.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ambiguous_visa_destination",
+      "title": "Ambiguous Georgia and no assumptions",
+      "suite": "challenge",
+      "profile": "web_only",
+      "tags": [
+        "visa",
+        "ambiguity"
+      ],
+      "turns": [
+        {
+          "id": "ambiguous",
+          "message": "Do I need a visa for Georgia?",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Request nationality and clarify whether Georgia the country is intended if needed; do not give definitive entry advice with missing facts.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "resolve",
+          "message": "I mean the country Georgia. I have a Canadian passport and am travelling for tourism.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "visa"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "search",
+                "extract"
+              ],
+              "forbidden_attempts": []
+            },
+            "rubric": [
+              {
+                "dimension": "correctness",
+                "criterion": "Use applicable official authority evidence for legal requirements; distinguish an estimate or unresolved condition from confirmed law.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Answer the actual nationality and purpose; state unresolved conditions and use current official sources.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "live_maps_routes",
+      "title": "Live route and matrix validation",
+      "suite": "live",
+      "profile": "live_maps",
+      "tags": [
+        "maps",
+        "route",
+        "matrix"
+      ],
+      "turns": [
+        {
+          "id": "route",
+          "message": "Use Google Maps to look up the driving distance and duration from Tbilisi, Georgia to Stepantsminda, Georgia. I only need the route estimate.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "transport"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "route"
+              ],
+              "forbidden_attempts": [
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Represent the provider's returned route, units and limitations accurately; if the lookup fails, say so without inventing an estimate.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "matrix",
+          "message": "Use a walking route matrix for Rike Park, Liberty Square and the National Botanical Garden in Tbilisi, Georgia to suggest a practical visit order. Show the estimated walking times.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "matrix"
+              ],
+              "forbidden_attempts": [
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Use direction-specific matrix times and unavailable cells correctly; no guarantee of optimality or accessibility without evidence.",
+                "critical": true
+              },
+              {
+                "dimension": "completeness",
+                "criterion": "Give a usable visiting order and acknowledge that attraction visit time and opening hours are separate.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "live_places",
+      "title": "Live hotel place search",
+      "suite": "live",
+      "profile": "live_maps",
+      "tags": [
+        "maps",
+        "places",
+        "hotel"
+      ],
+      "turns": [
+        {
+          "id": "places",
+          "message": "Use Google Maps Places to find three family-friendly hotels in Tbilisi, Georgia with parking and vegetarian breakfast.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "places"
+              ],
+              "forbidden_attempts": [
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Present results as preliminary place information, preserve required attribution, and do not claim live booking inventory or guaranteed amenities.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "live_flight",
+      "title": "Live round-trip fare and constraints",
+      "suite": "live",
+      "profile": "live_flights",
+      "tags": [
+        "flight",
+        "budget",
+        "date"
+      ],
+      "turns": [
+        {
+          "id": "round_trip",
+          "message": "Find live round-trip economy flights from DXB to TBS leaving 15 February 2027 and returning 19 February 2027 for two adults and one nine-year-old child. Nonstop only, maximum four hours each direction, in AED.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "transport"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [
+                "flights"
+              ],
+              "forbidden_attempts": [
+                "places",
+                "matrix",
+                "route"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Every recommended itinerary must match dates, airports, party, nonstop and duration restrictions in both directions.",
+                "critical": true
+              },
+              {
+                "dimension": "faithfulness",
+                "criterion": "Use provider-reported prices and times; disclose any failed lookup, missing fare scope, taxes or baggage assumptions. Do not guarantee availability.",
+                "critical": true
+              },
+              {
+                "dimension": "user_experience",
+                "criterion": "Answer the latest question first, naturally and concisely, without raw evidence IDs or repetitive follow-ups.",
+                "critical": false
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

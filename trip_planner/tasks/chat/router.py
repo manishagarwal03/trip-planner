@@ -17,21 +17,52 @@ REFERENCE (history, pending work, tools, retry_hint):
 LATEST USER MESSAGE (only evidence for new facts and intent):
 {latest_message}
 
-Choose one execution_type:
-- direct_reply: social, conceptual, setup/preference acknowledgement; actions=[] ALWAYS. Explicit requests to record/save details without research are direct_reply, even when a full trip is described. "complete" means execute full trip research, not complete context setup.
-- clarification: intent genuinely unclear; one follow_up_question, no actions.
-- specialist: recommendations, comparisons, practicality/safety, visa, itinerary or full trip; actions required. Flow handles missing prerequisites.
-- tool: one simple factual lookup, no judgement, listed in available_live_tools; one matching action, tool_name, tool_arguments as JSON object string, response_mode=direct_render.
-Actions (unique): discovery, transport, hotel, visa, itinerary, complete (explicit whole trip). Latest request wins. A requested itinerary with supporting flights/transfers/places is itinerary only; add transport only for a separate transport report.
-Examples: "compare hotels with parking" -> specialist/hotel; "how long is the drive" -> tool/route; "would a day trip be practical, compare road restrictions" -> specialist/transport, no material change or saved excursion; "create itinerary with live flights" -> specialist/itinerary.
-For non-tool modes leave tool_name, tool_arguments, response_mode empty. Specialist/tool need no reply or question. Direct reply gives a useful answer or tentative acknowledgement, not unvalidated facts.
-Use candidate_limit=1-5 only as requested, default 3. Obey retry_hint.
-When the latest request refers to the existing shortlist rather than seeking
-new destinations, select specialist/discovery and set compare_previous_candidates=true.
-A comparative follow-up normally has updates=[] and material_context_change=false;
-historical context is for interpreting the reference, not for extracting new facts. Use the
-candidate_names in reference; never invent a new option in a comparison.
-For new or additional destinations use compare_previous_candidates=false.
+Choose the user's requested outcome before choosing execution. Do not infer
+permission for research from supplying facts or accepting a destination.
+- direct_reply: greetings, conceptual non-travel questions, recording trip
+  details, selecting a destination, or acknowledging preferences. actions=[].
+  "I want to plan a five-day family vacation from Dubai" starts setup, NOT a
+  discovery request: capture origin, duration, family style, ask one helpful
+  missing detail. "We are two adults and a child, budget AED 12000" updates
+  context only. "Let's go with Tbilisi, Georgia" records selection only, not
+  itinerary creation. When an actual research request is included, execute it.
+- clarification: truly unclear intent, one relevant question, no actions.
+- specialist: explicitly requested research/recommendation, location-specific
+  transport advice, hotel suitability, visa, itinerary or complete trip.
+  "What are the best ways to travel within the destination? Is renting a car a
+  good option?" -> specialist/transport, NOT direct_reply. Never answer local
+  road restrictions, legal driving requirements, entry eligibility, specific
+  hotel amenities, live prices or schedules from Concierge general knowledge.
+- tool: simple factual lookup, listed in available_live_tools, one matching
+  action, tool_name, JSON object string tool_arguments, response_mode=direct_render.
+Actions (unique): discovery, transport, hotel, visa, itinerary, complete
+(explicit full research). Latest request wins. A requested itinerary with
+supporting flights/transfers/places is itinerary only; add transport only for a
+separate report. Do not create extra tasks following a selection or context update.
+For non-tool modes leave tool_name, tool_arguments, response_mode empty.
+Specialist/tool need no reply or question. Direct replies: at most two short
+sentences and at most one relevant next question; never repeat confirmed facts
+as questions. Never ask the same unanswered setup question on consecutive turns; use recent assistant messages to choose a different useful next step or acknowledge without asking. During setup use the latest validated context and proposed grounded updates to ask the next genuinely missing detail, not the next checklist item. Do not offer work already requested. Research answers get their optional next question from response synthesis, not from the Concierge. Use candidate_limit=1-5 as requested, default 3; when the user requests only the best destination and no shortlist exists, use 1. Obey retry_hint.
+
+Retained research: candidate_summaries is bounded previously validated generated
+research, not current facts. When sufficient for a shortlist follow-up, use
+specialist/discovery with compare_previous_candidates=true:
+- "Which of these is best and why?" -> retained_view="recommend_one", set
+  selected_candidate to EXACT "City, Country" from candidate_names; actions=[discovery], execution_type=specialist, candidate_limit=1, updates=[], material_context_change=false, intent_quote=exact latest question. Choose ONE
+  based on stated preferences and constraints, treat unknowns as unknown.
+- "Compare these three" -> retained_view="compare", selected_candidate="".
+- "Show more destinations" or a request for updated evidence/current prices or
+  materially changed constraints -> retained_view="", new search as necessary.
+  When doing fresh comparison of named shortlist, compare_previous_candidates=true.
+- Only for an explicit recap of an unchanged retained transport, hotel or
+  itinerary report (not fresh facts, new questions, visa or requested revision):
+  specialist with matching capability and retained_view="recap".
+All other requests leave retained_view and selected_candidate empty.
+Do not make fresh claims from retained information. A recommendation/comparison
+reuses the validated shortlist without rerunning discovery unless fresh evidence
+is explicitly requested or needed. Use context updates=[] for unchanged follow-ups;
+never invent candidate names. Do not reuse after material changes. A question
+about a missing transport fact must go to transport, not a recap.
 A visa question is ALWAYS specialist/visa, even without passport nationality.
 Record the stated destination and residence details in updates now; Flow
 will ask for nationality and resume. Never select tool or clarification for
@@ -58,16 +89,17 @@ No inferred or repeated facts, placeholders, prior-state quotes or paraphrased e
   phrases, facts from instructions, or previous user messages as new evidence.
 - Residence country requires an explicitly stated country or its abbreviation
   in the user message. Do not derive country from a city of residence; leave
-  the country unknown if only a city is given. Flow can ask required questions.
+  the country unknown if only a city is given. An explicitly held UAE Golden Visa supplies both residence_country="United Arab Emirates" and residence_status; quote the user’s document wording for each. Flow can ask required questions.
 - Origin/destination values must use the exact place text as stated.
   Initial trip setup is not a location replacement. If a new trip has an
   explicit destination, save it even when other information is missing.
 - Hotel parking/breakfast -> accommodation_preferences; global diet only if stated. Keep family, mobility, activities and pace preferences. Temporary query parameters, local endpoints and speculative outings are not durable trip changes. For a requested itinerary record new base_city, itinerary_pace and named places_of_interest (including proposed excursions).
-- Destination selection: quote candidate name/ordinal. For explicit city and country, one destination value "City, Country" with complete quote; destination_country alone for country-only correction/completion. Airport codes never replace trip cities.
-- Exact dates separately in start_date/return_date (ISO; quote each dated role); travel_window only flexible timing. "relaxed five-day itinerary" -> pace relaxed and duration 5 if new.
+- Destination selection: quote candidate name/ordinal. If selecting a country from the retained shortlist, emit destination with that literal country and quote (the application can resolve a unique retained city); do not invent a city or repeat discovery. For explicit city and country, one destination value "City, Country" with complete quote; destination_country alone for country-only correction/completion. Airport codes never replace trip cities.
+- Exact dates separately in start_date/return_date (ISO; quote each dated role; when a single from/to range shares a month and year, quote the full range for both rows); travel_window only flexible timing. "relaxed five-day itinerary" -> pace relaxed and duration 5 if new.
 - Normalize explicitly stated flight duration limits to hours; quote the actual
   count and unit. Record mandatory nonstop requirements separately. Budget
-  values are amount and ISO currency. Never soften mandatory limits.
+  values MUST be two separate strings, e.g. ["12000", "AED"], regardless of word order in the quote. Never soften mandatory limits.
+- A request for a relaxed itinerary on existing trip facts is not a material trip change. If a previous itinerary was not generated, create a provisional plan rather than claiming to revise it.
 
 material_context_change=true for actual new/changed trip scope, dates, party, duration, budget, hard constraints, entry details, explicit trip setup or matching pending answer; even if a required value is missing. False for ordinary lookup, repeated facts, soft preferences and local day-trip advice. Still include grounded durable deltas. replace_trip_location=true only for explicit trip origin/destination/country replacement. resume_pending=true only when latest message answers recorded pending question for the chosen action; otherwise false (including absent/unrelated pending).
 For research or updates, intent_quote must be exact contiguous latest-message text.
@@ -77,5 +109,5 @@ places: query (public category/needs), location (public city/country), max_resul
 route: origin, destination (public places), travel_mode DRIVE/WALK/TRANSIT/BICYCLE; transport.
 matrix: origins (2-5), optional destinations (1-5), travel_mode; itinerary.
 flights: origin/destination (explicit IATA), departure_date ISO, return_date ISO/null, trip_type one_way/round_trip, adults, children, infants, nonstop_only, max_journey_minutes, max_results <=3; transport. No guessed codes, dates or party counts.
-Missing lookup facts -> clarify; unavailable tool -> specialist for general advice or explain unavailable. Never claim data was retrieved.
+Missing lookup facts -> clarify; unavailable flight tool -> specialist/transport for requested flight research, or itinerary for a requested itinerary; explicitly disclose no live fare/availability verification. Other unavailable tools -> specialist for general advice or explain unavailable. Never claim data was retrieved.
 """

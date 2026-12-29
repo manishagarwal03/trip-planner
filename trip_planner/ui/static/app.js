@@ -82,12 +82,32 @@ function rich(node, value) {
     inline(block, heading ? heading[2] : line); node.append(block);
   }
 }
-function appendMessage(role, message, meta) {
+function appendSources(bubble, sources) {
+  if (!Array.isArray(sources) || !sources.length) return;
+  const details = el("details", undefined, "answer-sources");
+  details.append(el("summary", "Supporting research"));
+  const list = el("ul");
+  for (const source of sources) {
+    try {
+      const url = new URL(source.url);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) continue;
+      const a = el("a", source.title || url.hostname);
+      a.href = url.href; a.target = "_blank"; a.rel = "noopener noreferrer";
+      const li = el("li"); li.append(a); list.append(li);
+    } catch (_) {}
+  }
+  if (list.childElementCount) {
+    details.append(el("p", "Related research; verify individual claims where important.", "subtle"), list);
+    bubble.append(details);
+  }
+}
+function appendMessage(role, message, meta, sources) {
   $("welcome")?.remove();
   const turn = el("article",undefined,"turn "+role);
   if (role === "assistant") turn.append(el("div","✳","avatar"));
   const bubble=el("div",undefined,"bubble");
   if (role==="assistant") rich(bubble,message); else bubble.textContent=message;
+  if (role === "assistant") appendSources(bubble, sources);
   if (meta) bubble.append(el("div",meta,"turn-meta"));
   turn.append(bubble); chat.append(turn); scrollEnd(); return bubble;
 }
@@ -157,7 +177,7 @@ async function send(message) {
   try {
     const result=await api("/api/chat",{message});
     const turn=(result.metrics||[]).find(m=>m.stage==="turn");
-    appendMessage("assistant",result.reply,turn ? (result.actions.join(", ")||"Concierge")+" · "+turn.elapsed_seconds.toFixed(1)+"s":null);
+    appendMessage("assistant",result.reply,turn ? (result.actions.join(", ")||"Concierge")+" · "+turn.elapsed_seconds.toFixed(1)+"s":null, result.sources);
     showState(result); showDiagnostics(result);
   } catch (error) {
     appendMessage("assistant",error.message).classList.add("error-message");

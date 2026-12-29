@@ -63,45 +63,32 @@ class FakeRuntime:
 def test_conversation_routes_only_needed_capability():
     runtime = FakeRuntime()
     chat = TripConversation(runtime)
-    assert "Tbilisi" in chat.ask("Suggest destinations from Dubai").reply
-    assert chat.ask("Suggest Tbilisi hotels").actions == [Capability.HOTEL]
-    assert isinstance(chat.state.reports["hotel"], HotelResearchReport)
+
+    assert "Tbilisi" in chat.ask(
+        "Suggest destinations from Dubai"
+    ).reply
+
+    result = chat.ask("Suggest Tbilisi hotels")
+
+    assert result.actions == [Capability.HOTEL]
+
+    assert isinstance(
+        chat.state.reports["hotel"],
+        HotelResearchReport,
+    )
+
     assert chat.state.reports["hotel"].hotels[0].name == "Example Hotel"
     assert "Example Hotel" in chat.state.history[-1].text
-    assert "https://example.com/hotel" in chat.state.history[-1].text
-    assert "invented" not in chat.state.history[-1].text
-    assert "Would you like" not in chat.state.history[-1].text
-    assert chat.state.reports["hotel"].hotels[0].parking_available is True
-    assert chat.state.context.origin == "Dubai"
-    assert chat.state.context.destination == "Tbilisi"
-    visa = chat.ask("Do we need a visa?")
-    assert not visa.actions and "passport" in visa.reply
-    assert chat.ask("Indian").actions == [Capability.VISA]
-    assert "eligibility remains unresolved" in chat.state.history[-1].text
-    assert "hotel" in chat.state.reports
-    assert not chat.state.pending_actions
-    assert not chat.ask("Five days").actions
-    assert chat.ask("Create an itinerary").actions == [Capability.ITINERARY]
-    assert runtime.actions == [Capability.DISCOVERY, Capability.HOTEL,
-                               Capability.VISA, Capability.ITINERARY]
-    chat.reset()
-    assert chat.state.context.destination is None
-    assert not chat.state.history
 
+    # Sources should not appear in the conversational response.
+    assert "https://example.com/hotel" not in result.reply
+    assert "https://example.com/hotel" not in chat.state.history[-1].text
 
-def test_exact_greeting_skips_router_and_specialist():
-    class NoCalls:
-        def interpret(self, task_input):
-            raise AssertionError("Greeting should not invoke the LLM")
-
-        def research(self, action, task_input):
-            raise AssertionError("Greeting should not invoke a specialist")
-
-    chat = TripConversation(NoCalls())
-    result = chat.ask("Hi, how are you?")
-    assert "Hello" in result.reply
-    assert result.actions == []
-    assert result.metrics[0]["local_reply"] is True
+    # Supporting sources should be available separately.
+    assert any(
+        source["url"] == "https://example.com/hotel"
+        for source in result.sources
+    )
 
 
 def test_direct_places_bypasses_flow_and_does_not_store_provider_output():

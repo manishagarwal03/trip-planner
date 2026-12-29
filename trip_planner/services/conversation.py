@@ -23,6 +23,21 @@ def prune_evidence(state: ConversationState) -> None:
     state.evidence = [e for e in state.evidence if e.evidence_id in keep]
 
 
+DATE_REFERENCE = ("Earlier research is reference only for the newly supplied dates. "
+                  "Reconfirm prices, availability, schedules, access and entry conditions.")
+
+def _date_reference(report):
+    # Do not carry an old primary journey quote or nightly price as a current
+    # estimate. Free text may still contain historical details: mark the whole report.
+    changes = {"limitations": [DATE_REFERENCE] + [x for x in report.limitations if x != DATE_REFERENCE]}
+    if isinstance(report, TransportationReport):
+        changes["primary_options"] = []
+    if isinstance(report, HotelResearchReport):
+        changes["hotels"] = [h.model_copy(update={"estimated_nightly_price": None,
+            "price_basis": None, "price_evidence_ids": []}, deep=True) for h in report.hotels]
+    return report.model_copy(update=changes, deep=True)
+
+
 def apply_context(state: ConversationState, new_context: TripContext) -> list[str]:
     """Invalidate reports only when a relevant assumption changes."""
     old = state.context
@@ -55,7 +70,23 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
             invalidate.add("transport")
     if changed & {"places_of_interest", "itinerary_pace"}:
         invalidate.add("itinerary")
-    if changed & {"origin", "origin_country", "travel_scope", "max_drive_hours", "party_size", "start_date", "return_date", "travel_window", "duration_days", "travellers"}:
+    # Initial dates refine the same otherwise unchanged trip. A later date
+    # change (or a changed duration/party/scope) still invalidates normally.
+    first_dates = bool(changed & {"start_date", "return_date"}) and not any(
+        (old.start_date, old.return_date, old.travel_window)) and changed <= {
+        "start_date", "return_date", "travel_window"}
+    if first_dates:
+        invalidate.add("itinerary")
+        for key in ("transport", "hotel", "visa"):
+            report = state.reports.get(key)
+            if isinstance(report, (TransportationReport, HotelResearchReport, VisaResearchReport)):
+                state.reports[key] = _date_reference(report)
+            elif report is not None:
+                invalidate.add(key)
+    if not first_dates and changed & {"start_date", "return_date", "travel_window"}:
+        invalidate.update(("transport", "hotel", "visa", "itinerary"))
+        clear_discovery = True
+    if changed & {"origin", "origin_country", "travel_scope", "max_drive_hours", "party_size", "duration_days", "travellers"}:
         invalidate.update(("transport", "hotel", "visa", "itinerary"))
         clear_discovery = True
     if changed & {"passport_nationalities", "residence_country", "residence_status"}:
@@ -101,6 +132,45 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
     state.context = new_context
     prune_evidence(state)
     return removed
+
+
+
+def merge_retained_report(previous, current):
+    """Preserve untouched report sections for an unchanged validated trip.
+
+    Store only validated typed outputs. Render the current report separately.
+    Only transportation has independent reusable sections; other report types
+    are replaced as before. Live results
+    never reach this function; context invalidation happens before research.
+    """
+    if not isinstance(previous, TransportationReport) or not isinstance(current, TransportationReport):
+        return current
+    # Merge only compatible known sections. A nonempty newer subsection
+    # replaces matching items rather than mixing old/new claim evidence.
+    def merge_items(old, new, key):
+        items, seen = [], set()
+        for item in list(new) + list(old):
+            identity = key(item)
+            if identity not in seen:
+                items.append(item.model_copy(deep=True))
+                seen.add(identity)
+        return items[:16]
+    def title(item): return normalize_text(item.title)
+    def norm(v): return normalize_text(str(v))
+    changes = {"findings": merge_items(previous.findings, current.findings, title)}
+    changes.update(
+        primary_options=merge_items(previous.primary_options, current.primary_options,
+            lambda x: (x.mode, norm(x.departure_hub), norm(x.arrival_hub))),
+        local_mobility_options=merge_items(previous.local_mobility_options, current.local_mobility_options,
+            lambda x: x.mode),
+        regional_journeys=merge_items(previous.regional_journeys, current.regional_journeys,
+            lambda x: (norm(x.origin), norm(x.destination))),
+        restrictions=merge_items(previous.restrictions, current.restrictions, title))
+    limitations = list(dict.fromkeys(current.limitations + previous.limitations))
+    if DATE_REFERENCE in limitations:
+        limitations = [DATE_REFERENCE] + [x for x in limitations if x != DATE_REFERENCE]
+    changes["limitations"] = limitations[:16]
+    return type(current).model_validate(current.model_copy(update=changes, deep=True).model_dump())
 
 
 def resolve_route(decision: TurnDecision, request: str = ""):
@@ -517,7 +587,10 @@ def supporting_findings(state: ConversationState, action: Capability) -> list[Fi
                          + report.restrictions[:2]
                          + [item for item in items if item.title not in journeys and item not in report.restrictions])
             for item in items[:4]:
-                findings.append(Finding(title=item.title, detail=item.detail[:650],
+                detail = item.detail
+                if DATE_REFERENCE in report.limitations:
+                    detail = DATE_REFERENCE + " " + detail
+                findings.append(Finding(title=item.title, detail=detail[:650],
                                         evidence_ids=item.evidence_ids[:4]))
     return findings
 

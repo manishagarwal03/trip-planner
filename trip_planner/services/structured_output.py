@@ -4,16 +4,33 @@ import re
 
 from pydantic import ValidationError
 from trip_planner.models.conversation import ContextField, ContextUpdate, ContextExtraction, ExecutionType, IntentProposal, ContextUpdateProposal, ConversationProposal, CombinedTurnDecision, Capability
-from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS, actionable_context_rejections, _value, is_additive_list_update
+from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS, actionable_context_rejections, _value, is_additive_list_update, explicit_same_month_range, _UNCERTAIN, _WORD_NUMBERS
 from trip_planner.services.country_names import exact_country_name
 
+
+# Static validator messages only: never retain arbitrary provider/model text.
+_CONTRACT_REASONS = {
+    "Research or context extraction requires a current user quote": "missing_intent_quote",
+    "Specialist execution requires at least one capability": "missing_specialist_action",
+    "Reply or clarification cannot select actions": "reply_with_actions",
+    "Direct reply requires a reply": "missing_reply",
+    "Clarification requires a question": "missing_question",
+    "Actions must be unique": "duplicate_actions",
+    "Trip location replacement requires context extraction": "replacement_without_extraction",
+    "Resume requires specialist and context extraction": "invalid_resume",
+    "Tool requires a matching capability": "tool_capability_mismatch",
+    "Direct tools require direct_render": "tool_response_mode",
+    "Only tool execution may specify a direct tool": "tool_in_non_tool_mode",
+}
 
 def safe_validation_errors(exc):
     """No model output, quote, arguments or other sensitive input in metrics."""
     if isinstance(exc, ValidationError):
         allowed = set(IntentProposal.model_fields) | set(ConversationProposal.model_fields) | set(ContextUpdateProposal.model_fields) | {"updates"}
         return [{"location": ".".join(str(part) if isinstance(part, int) or part in allowed
-                                     else "<redacted>" for part in item["loc"]), "type": item["type"]}
+                                     else "<redacted>" for part in item["loc"]), "type": item["type"],
+                 **({"reason": _CONTRACT_REASONS[item["msg"].removeprefix("Value error, ")]}
+                    if item["msg"].removeprefix("Value error, ") in _CONTRACT_REASONS else {})}
                 for item in exc.errors(include_input=False, include_context=False,
                                        include_url=False)[:12]]
     return [{"location": "output", "type": "invalid_structured_output"}]
@@ -129,16 +146,86 @@ def explicit_flight_rows(proposal, message):
     return [r for r in rows if sum(x.field == r.field for x in rows) == 1]
 
 
+
+def explicit_setup_rows(proposal, message, context=None):
+    """Repair only observed unambiguous literals; Concierge owns intent.
+
+    No broad inference or recovery from history. Keep quote evidence and
+    validate all generated rows through the same ordinary schema and policy.
+    """
+    if _UNCERTAIN.search(message) or re.search(r"\b(?:no|could|would|suppose|hypothetically|expired|without)\b", message, re.I):
+        return []
+    rows = []
+    def add(field, values, match):
+        if match:
+            rows.append(ContextUpdateProposal(field=field, values=values, quote=match[0]))
+
+    budget = list(re.finditer(
+        r"\b(?:our |my )?budget(?: is| of|:)?\s+"
+        r"(?:(AED|USD|EUR|GBP|INR)\s+(\d+(?:,\d{3})*(?:\.\d+)?)|"
+        r"(\d+(?:,\d{3})*(?:\.\d+)?)\s+(AED|USD|EUR|GBP|INR))"
+        r"(?!\w|[.,]\d)(?!\s*(?:-|–|to\b|and\b))", message, re.I))
+    if (len(budget) == 1 and len(re.findall(r"\bbudget\b", message, re.I)) == 1
+            and not re.search(r"\b(?:per (?:person|adult|child|night|day|room)|each|flights? budget|hotel budget|accommodation budget)\b", message, re.I)):
+        m = budget[0]
+        # Decimal punctuation remains checked by the ordinary validator.
+        add("total_budget", [(m[2] or m[3]).replace(",", ""), (m[1] or m[4]).upper()], m)
+    family = re.search(r"\bfamily (?:vacation|trip|holiday)\b", message, re.I)
+    add("travel_style", ["family"], family)
+    group = re.search(r"\bwe are (\d+|one|two|three|four|five|six) adults? and (a|an|one) "
+                      r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)"
+                      r"[ -]year[ -]old child\b(?=\s*[.!?]|$)", message, re.I)
+    if group:
+        adults = _WORD_NUMBERS.get(group[1].lower(), group[1])
+        age = _WORD_NUMBERS.get(group[3].lower(), group[3])
+        add("adults", [str(adults)], group)
+        add("children_count", ["1"], group)
+        add("children_ages", [str(age)], group)
+    add("dietary_preferences", ["vegetarian"], re.search(r"\bwe are vegetarian\b", message, re.I))
+    permit = re.search(r"\b(?:UAE|United Arab Emirates) Golden Visas?\b", message, re.I)
+    if permit and re.search(r"\b(?:(?:we|I) (?:all )?(?:hold|have)(?: [^.!?]{1,80} and)?|we are [^.!?]{1,60} passport holders with)\s*$",
+                            message[:permit.start()], re.I):
+        existing_fields = {r.field for r in proposal.updates}
+        if "residence_country" not in existing_fields and (not context or not context.residence_country or exact_country_name(context.residence_country) == "United Arab Emirates"):
+            add("residence_country", ["United Arab Emirates"], permit)
+        if "residence_status" not in existing_fields:
+            add("residence_status", [re.sub(r"Visas$", "Visa", permit[0], flags=re.I)], permit)
+    if proposal.actions == [Capability.ITINERARY]:
+        # Narrow repair for explicitly named coverage, not arbitrary place
+        # discovery or speculative excursions. Model remains general extractor.
+        coverage = re.search(r"\b(?:itinerary|plan) covering ([A-Z][A-Za-z -]{1,40}?) and ([A-Z][A-Za-z -]{1,40}?)(?=,|[.!?]|$)", message)
+        if coverage:
+            places = [coverage[1].strip(), coverage[2].strip()]
+            current = [r for r in proposal.updates if r.field == "places_of_interest"]
+            # Repair omissions only. Do not replace a richer, explicit selection.
+            if not current or all(not r.clear and set(r.values) <= set(places) for r in current):
+                add("places_of_interest", places, coverage)
+        pace = re.search(r"\b(?:more relaxing|more leisurely|less hectic|slower pace"
+                         + ("|relaxed" if context and context.destination else "") + r")\b", message, re.I)
+        add("itinerary_pace", ["relaxed"], pace)
+    date_range = explicit_same_month_range(message)
+    if date_range and re.search(r"\b(?:travel|trip|vacation|holiday|depart|itinerary)\b", message, re.I):
+        start, end, quote = date_range
+        rows.extend(ContextUpdateProposal(field=field, values=[value.isoformat()], quote=quote)
+                    for field, value in (("start_date", start), ("return_date", end)))
+    return rows
+
+
 def validate_context_rows(proposal, message, *, context=None, unchanged=None):
     accepted, rejected = [], []
     if isinstance(proposal, ConversationProposal):
-        literal_rows = explicit_flight_rows(proposal, message)
+        literal_rows = explicit_flight_rows(proposal, message) + explicit_setup_rows(proposal, message, context)
+        literal_rows = [r for r in literal_rows if r.field != "dietary_preferences"
+                        or not any(u.field == r.field for u in proposal.updates)]
         if literal_rows:
             fields = {r.field for r in literal_rows}
             # Literal, current-turn hard limits supersede contradictory model
             # rows. Other fields remain wholly model-owned.
             proposal = proposal.model_copy(update={"updates":
-                literal_rows + [r for r in proposal.updates if r.field not in fields]})
+                [r for r in proposal.updates if r.field not in fields
+                    and not ({"start_date", "return_date"} <= fields and r.field == "travel_window"
+                             and not r.clear and _contains(message, r.quote)
+                             and explicit_same_month_range(r.quote))] + literal_rows})
     has_country_row = any(row.field == "destination_country" for row in proposal.updates)
     for index, row in enumerate(proposal.updates):
         row = normalize_legacy_date_range(row, proposal, message, context)
@@ -207,6 +294,37 @@ def merge_additive_review_rows(initial, reviewed, accepted_fields, current_date,
     return ContextExtraction(updates=rows)
 
 
+def normalize_retained_proposal(proposal, task_input):
+    """Repair a model-selected display intent, never authorize fresh research."""
+    if (not proposal.retained_view or proposal.updates or proposal.material_context_change
+            or proposal.replace_trip_location or proposal.resume_pending or task_input.pending_actions
+            or proposal.tool_name or proposal.tool_arguments or proposal.response_mode
+            or proposal.execution_type == ExecutionType.TOOL
+            or (proposal.intent_quote and not _contains(task_input.message, proposal.intent_quote))):
+        return proposal
+    if proposal.retained_view in {"recommend_one", "compare"}:
+        if not task_input.candidate_names or proposal.actions not in ([], [Capability.DISCOVERY]):
+            return proposal
+        changes = {"actions": [Capability.DISCOVERY], "compare_previous_candidates": True,
+                   "candidate_limit": 1 if proposal.retained_view == "recommend_one" else min(5, len(task_input.candidate_names))}
+        if proposal.retained_view == "recommend_one":
+            choice = _norm(proposal.selected_candidate)
+            matches = [name for name in task_input.candidate_names
+                       if choice and choice in {_norm(name), _norm(name.rsplit(",", 1)[0]),
+                                                _norm(name.rsplit(",", 1)[-1])}]
+            if len(matches) == 1:
+                changes["selected_candidate"] = matches[0]
+    elif (proposal.retained_view == "recap" and len(proposal.actions) == 1
+          and proposal.actions[0].value in {"transport", "hotel", "itinerary"}
+          and proposal.actions[0].value in task_input.available_reports):
+        changes = {}
+    else:
+        return proposal
+    return proposal.model_copy(update={**changes, "execution_type": ExecutionType.SPECIALIST,
+        "intent_quote": proposal.intent_quote or task_input.message,
+        "reply": "", "follow_up_question": ""})
+
+
 def normalize_research_proposal(proposal, context):
     """Resolve contradictory mode labels without inventing actions or tool calls.
 
@@ -231,6 +349,19 @@ def normalize_research_proposal(proposal, context):
     elif (proposal.actions and proposal.execution_type == "clarification"
           and not proposal.tool_name and not proposal.tool_arguments and not proposal.response_mode):
         changes.update(execution_type=ExecutionType.SPECIALIST, reply="", follow_up_question="")
+    # A retained view is only valid as a single specialist answer. It never
+    # belongs to a direct reply, setup acknowledgement or direct live lookup.
+    mode = changes.get("execution_type", proposal.execution_type)
+    actions = changes.get("actions", proposal.actions)
+    if (proposal.retained_view and (proposal.retained_view not in {"compare", "recommend_one", "recap"}
+            or mode != "specialist" or len(actions) != 1
+            or (proposal.retained_view in {"compare", "recommend_one"}
+                and actions != [Capability.DISCOVERY])
+            or (proposal.retained_view == "recap"
+                and actions[0] not in {Capability.TRANSPORT, Capability.HOTEL, Capability.ITINERARY}))):
+        changes.update(retained_view="", selected_candidate="")
+    elif proposal.retained_view in {"compare", "recommend_one"}:
+        changes["compare_previous_candidates"] = True
     if (proposal.replace_trip_location and
             not any((context.origin, context.destination, context.destination_country))):
         changes["replace_trip_location"] = False

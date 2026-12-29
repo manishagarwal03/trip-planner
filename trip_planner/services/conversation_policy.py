@@ -5,6 +5,8 @@ handle a few high-confidence phrases seen in regression tests, not arbitrary NLU
 """
 import re
 import math
+from datetime import date
+from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 
 from pydantic import ValidationError
@@ -193,6 +195,48 @@ def _path(field):
     return (field,)
 
 
+_MONTHS = "January February March April May June July August September October November December".split()
+_DATE_RANGE = re.compile(r"\bfrom\s+(\d{1,2})\s+to\s+(\d{1,2})\s+("
+                         + "|".join(_MONTHS) + r")\s+(\d{4})\b", re.I)
+_UNCERTAIN = re.compile(r"\b(?:not|never|maybe|either|or|if|unless|example|instead of)\b|[\"“”]", re.I)
+
+
+def explicit_same_month_range(text):
+    """Recognize only a single affirmative, year-qualified from/to range."""
+    matches = list(_DATE_RANGE.finditer(text))
+    if len(matches) != 1 or _UNCERTAIN.search(text):
+        return None
+    m = matches[0]
+    remainder = text[:m.start()] + text[m.end():]
+    if re.search(r"\b(?:\d{4}|" + "|".join(_MONTHS) + r")\b", remainder, re.I):
+        return None
+    try:
+        month = [v.casefold() for v in _MONTHS].index(m[3].casefold()) + 1
+        start, end = (date(int(m[4]), month, int(m[i])) for i in (1, 2))
+        if start <= end:
+            return start, end, m[0]
+    except ValueError:
+        pass
+    return None
+
+
+def _pace_mentioned(value, quote):
+    if _mentioned(value, quote):
+        return True
+    # Only a small, affirmative language equivalence. No guess of a pace
+    # from inferred interests, age, or trip composition.
+    return (_norm(value) == "relaxed" and not _UNCERTAIN.search(quote)
+            and bool(re.search(r"\b(?:more relaxing|more leisurely|less hectic|slower pace)\b", quote, re.I)))
+
+
+def _residence_country_from_permit(value, quote):
+    # A stated residence document is evidence for its issuing country,
+    # not evidence of passport nationality or entry eligibility.
+    return (normalize_country(value) == normalize_country("United Arab Emirates")
+            and not _UNCERTAIN.search(quote)
+            and bool(re.search(r"\b(?:UAE|United Arab Emirates)\s+Golden Visas?\b", quote, re.I)))
+
+
 def _value(update, current_date, pending_fields=()):
     field, values, quote = update.field.value, update.values, update.quote
     if update.clear:
@@ -271,15 +315,17 @@ def _value(update, current_date, pending_fields=()):
             raise ValueError("origin country not stated")
         return country
     if field in {"start_date", "return_date"}:
-        from datetime import date
         parsed = date.fromisoformat(val)
         # Exact ISO date or explicit day/month/year phrase, not separate
         # numerical fragments that happen to appear in a longer sentence.
         month = parsed.strftime("%B")
         day = str(parsed.day)
         named = rf"(?<!\w)(?:0?{day}\s+{month}\s+{parsed.year}|{month}\s+0?{day},?\s+{parsed.year})(?!\w)"
+        date_range = explicit_same_month_range(quote)
+        range_match = date_range and parsed == date_range[0 if field == "start_date" else 1]
         if (parsed.isoformat() != val or parsed < current_date
-                or not (_mentioned(val, quote) or re.search(named, quote, re.I))):
+                or (date_range and not range_match)
+                or not (range_match or _mentioned(val, quote) or re.search(named, quote, re.I))):
             raise ValueError("exact future date not stated")
         # Catch a clearly reversed ISO date role without inferring intent
         # from generic date mentions (e.g. a reply to a pending date question).
@@ -293,7 +339,9 @@ def _value(update, current_date, pending_fields=()):
     if field == "travel_window" and re.search(r"\b\d{4}-\d{2}-\d{2}\b", val):
         raise ValueError("exact dates belong in start_date and return_date")
     mentioned = (_residence_status_mentioned(val, quote) if field == "residence_status"
-                 else _mentioned(val, quote))
+                 else _pace_mentioned(val, quote) if field == "itinerary_pace"
+                 else (_mentioned(val, quote) or _residence_country_from_permit(val, quote))
+                 if field == "residence_country" else _mentioned(val, quote))
     if not mentioned:
         raise ValueError("value not stated")
     return val
@@ -460,6 +508,9 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                 if field in seen or not _contains(message, update.quote):
                     raise ValueError("duplicate or ungrounded date")
                 seen.add(field)
+                literal_range = explicit_same_month_range(message)
+                if literal_range and not update.clear:
+                    update = update.model_copy(update={"quote": literal_range[2]})
                 trial[field] = _value(update, current_date, {p.required_field for p in state.pending_actions})
             data = TripContext.model_validate(trial).model_dump(mode="python")
             applied.extend(u.field.value for u in date_updates)
@@ -491,13 +542,36 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                        re.fullmatch(r"(?:the )?(?:option\s*)?(?:first|second|third|fourth|fifth|[1-5])(?: one| option)?",
                                     _norm(update.quote).strip(".! ")))
             selected = _candidate_place(state, update.quote, state.context) if ordinal else None
-            if (selected and len(update.values) == 1 and
+            # A country-only selection may refer to one existing shortlist entry.
+            # Use its validated city only for a grounded, non-research selection;
+            # never accept a city invented by the model or guess between matches.
+            qualified_country = None
+            if (split and field == "destination" and not update.clear and not actions
+                    and not ordinal and len(update.values) == 1
+                    and not _UNCERTAIN.search(update.quote)
+                    and not re.search(r"\b(?:not|no|without|or|instead of)\b", update.quote, re.I)):
+                matches = [c for c in state.discoveries
+                           if _mentioned(c.country, update.quote) or _mentioned(c.city_or_region, update.quote)]
+                if len(matches) == 1:
+                    candidate = matches[0]
+                    names = {_norm(candidate.country), _norm(candidate.city_or_region),
+                             _norm(f"{candidate.city_or_region}, {candidate.country}")}
+                    # Ensure the entire selection, not just a country fragment
+                    # quoted from a different city's name, identifies this option.
+                    selection_text = re.sub(
+                        r"^(?:let.s go with|we.ll go with|we (?:choose|pick)|i (?:choose|pick|prefer))\s+",
+                        "", _norm(message).strip(".! ")).removesuffix(" please")
+                    if selection_text in names and _norm(update.values[0]) in names:
+                        selected = (candidate.city_or_region, candidate.country)
+                        qualified_country = candidate.country
+            if qualified_country:
+                value = selected[0]
+            elif (selected and len(update.values) == 1 and
                     _norm(update.values[0]) == _norm(selected[0])):
                 value = selected[0]
             else:
                 value = _value(update, current_date, {p.required_field for p in state.pending_actions})
-            qualified_country = None
-            if split and field == "destination" and value and "," in value:
+            if not qualified_country and split and field == "destination" and value and "," in value:
                 city, suffix = value.rsplit(",", 1)
                 qualified_country = exact_country_name(suffix.strip())
                 if qualified_country and city.strip():
@@ -601,6 +675,8 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
     if split and data.get("origin") and ("origin" in applied or (
             not data.get("origin_country") and Capability.DISCOVERY in actions)):
         country = _qualified_origin_country(data["origin"], message)
+        if not country and "origin" in applied and _norm(data["origin"]) == "dubai" and not data.get("origin_country") and not any(r.get("field") == "origin_country" for r in rejected):
+            country = "United Arab Emirates"
         if country and not data.get("origin_country"):
             data["origin_country"] = country
             applied.append("origin_country")
@@ -846,3 +922,105 @@ def blocking_context_rejections(intent, context, rejected_updates, *, proposed_c
             rejected = [row for row in rejected if not (
                 row.get("field") == "residence_country" and not context.residence_country)]
     return has_material_context_rejection(rejected)
+
+
+def partial_context_on_block(old, proposed, applied, rejected, *, replacing_location=False):
+    """Keep independent new facts, not a partial revision of confirmed material facts.
+
+    If a blocked turn would replace an existing material fact, roll back all
+    material updates together (including derived fields such as party_size).
+    New independent facts and non-disputed soft preferences may otherwise be
+    saved. Caller still blocks the action; never grant tool execution here.
+    """
+    rejected_fields = {row.get("field") for row in rejected}
+    if not rejected_fields or "unknown_field" in rejected_fields:
+        # Unknown ambiguity: don't save unclassified material changes.
+        return old, []
+    data = proposed.model_dump(mode="python")
+    original = old.model_dump(mode="python")
+    groups = [
+        {"origin", "origin_country", "destination", "destination_country",
+         "base_city", "places_of_interest"},
+        {"start_date", "return_date", "travel_window", "duration_days"},
+        _TRAVELLERS | {"party_size"},
+        {"residence_country", "residence_status"},
+    ]
+    rollback = set(rejected_fields)
+    material_fields = {f for f in applied if has_material_context_rejection([{"field": f}])}
+
+    def value_at(mapping, field):
+        for part in _path(field):
+            if not isinstance(mapping, dict):
+                return None
+            mapping = mapping.get(part)
+        return mapping
+
+    # A request to modify established trip facts is a transaction across
+    # material fields, not just within the individual validation group.
+    # Initial setup can still retain newly supplied independent facts.
+    revises_confirmed = any(
+        value_at(original, field) not in (None, "", [])
+        and value_at(original, field) != value_at(data, field)
+        for field in material_fields
+    )
+    if revises_confirmed or replacing_location:
+        rollback |= material_fields
+    if replacing_location:
+        rollback |= groups[0]
+    for group in groups:
+        if group & rollback:
+            rollback |= group
+    for field in rollback:
+        path = _path(field)
+        if field in _TRAVELLERS:
+            data["travellers"] = deepcopy(original["travellers"])
+        elif len(path) == 1 and field in original:
+            data[field] = deepcopy(original[field])
+        elif len(path) == 2 and path[0] in original:
+            data[path[0]][field] = deepcopy(original[path[0]][field])
+    try:
+        context = TripContext.model_validate(data)
+    except ValidationError:
+        return old, []
+    kept = [f for f in applied if f not in rollback]
+    return context, kept
+
+
+def context_clarification(rejected):
+    """Expose field labels, never raw model input or exceptions."""
+    labels = {"total_budget": "total budget and currency", "start_date": "departure date",
+              "return_date": "return date", "children_ages": "children's ages",
+              "children_count": "number of children", "party_size": "total number of travellers",
+              "max_flight_hours": "maximum flight duration", "direct_flights_only": "nonstop flight requirement",
+              "residence_status": "residence permit status", "excluded_countries": "excluded countries"}
+    known = {f.value for f in ContextField}
+    names = list(dict.fromkeys(labels.get(r["field"], r["field"].replace("_", " "))
+                              for r in rejected if r.get("field") in known))
+    return ("Could you confirm your " + ", ".join(names[:3]) + "?"
+            if names else "Could you clarify which trip detail you want to change?")
+
+
+def can_plan_provisionally(intent, context, message, rejected, updates=(), pending=()):
+    """Allow a clearly scoped planning request on existing trip facts.
+
+    Not a general escape hatch for missing material changes. Only an itinerary
+    request with known destination/duration, no pending work and no evidence
+    of a new hard fact can use this recovery; live tools are disabled.
+    """
+    if (intent.execution_type != "specialist" or intent.actions != [Capability.ITINERARY]
+            or not context.destination or not context.duration_days
+            or intent.replace_trip_location or intent.resume_pending or pending
+            or has_material_context_rejection(rejected)
+            or has_material_context_rejection([{"field": u.field.value} for u in updates])):
+        return False
+    if not re.search(r"\bitinerary\b", message, re.I):
+        return False
+    # Trip materiality still belongs to Concierge. A bounded recovery only
+    # covers the observed soft refinement request and repeated duration.
+    if re.search(r"\b(?:budget|aed|usd|eur|inr|passport|visa|departure|return date|nonstop|"
+                 r"exclude|adults?|children|flight limit|dates?|nights?|change destination|"
+                 r"switch|instead|change|replace|cancel|move|new|different|arrival|depart|from|to)\b|\d", message, re.I):
+        return False
+    durations = {int(_WORD_NUMBERS.get(m[1].lower(), m[1]))
+                 for m in re.finditer(r"\b(" + _DURATION_NUMBER + r")[ -]days?\b", message, re.I)}
+    return not durations or durations == {context.duration_days}

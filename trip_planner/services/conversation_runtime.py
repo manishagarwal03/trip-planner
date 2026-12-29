@@ -4,7 +4,8 @@ from decimal import InvalidOperation
 from crewai import Crew, Process
 from pydantic import ValidationError
 
-from trip_planner.llm import LLMOverrides
+from trip_planner.llm import LLMOverrides, create_llm
+from trip_planner.services.response_synthesis import synthesize_once
 from trip_planner.models.conversation import Capability, IntentDecision, ContextExtraction, CombinedTurnDecision, ConversationProposal
 from trip_planner.services.research import ResearchSession
 from trip_planner.services.research_contract import required_research, evaluate, retryable, TOOL_NAMES
@@ -14,7 +15,7 @@ from trip_planner.tasks.conversation import get_task_definition
 from trip_planner.tasks.chat.router import UnderstandTurnTask
 from trip_planner.tasks.chat.context import ExtractContextTask
 from trip_planner.services.conversation_policy import _contains, _value, has_material_context_rejection, actionable_context_rejections
-from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows
+from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows, normalize_retained_proposal
 
 
 class InvalidStructuredOutput(RuntimeError):
@@ -104,7 +105,7 @@ class ConversationRuntime:
                     metric.update(failed=True, error_type=type(exc).__name__,
                                   elapsed_seconds=round(perf_counter() - started, 3))
                     raise StructuredExecutionError(metric) from exc
-                hint = "; ".join(f"{e['location']}: {e['type']}" for e in errors)
+                hint = "; ".join(f"{e['location']}: {e.get('reason', e['type'])}" for e in errors)
                 task_input = task_input.model_copy(update={"retry_hint":
                     "Correct these contract errors: " + hint +
                     ". Use only allowed identifiers, exact quotes from the latest message, "
@@ -115,6 +116,7 @@ class ConversationRuntime:
         started = perf_counter()
 
         def transform(proposal):
+            proposal = normalize_retained_proposal(proposal, task_input)
             decision = combined_decision(proposal, task_input.context, pending_actions=task_input.pending_actions)
             if ((decision.actions or decision.context_extraction_required) and
                     not _contains(task_input.message, decision.intent_quote)):
@@ -124,6 +126,8 @@ class ConversationRuntime:
         try:
             proposal, metric = self._execute_structured(UnderstandTurnTask, task_input, transform=transform)
         except StructuredExecutionError as exc:
+            # This task has no research tools; only locally rejected structured outputs reach here.
+            exc.metric["safe_preflight_failure"] = True
             return CombinedTurnDecision(execution_type="direct_reply", context_extraction_required=False,
                 reply="I couldn't reliably interpret that request. Please rephrase it."), exc.metric
 
@@ -291,6 +295,20 @@ class ConversationRuntime:
             metric.update(failed=True, error_type="NoValidContextUpdates")
             raise StructuredExecutionError(metric)
         return result, metric
+
+    def synthesize(self, request):
+        """Use the configured specialist provider, without a Crew or tools.
+
+        This avoids forwarding generated research to a new provider. The
+        existing configured specialist model is used (Gemini Flash in the
+        hybrid setup); no additional configuration or dependency is required.
+        """
+        overrides = self.overrides.model_copy(update={
+            "temperature": 0.2,
+            "max_tokens": min(self.overrides.max_tokens or 3072, 3072),
+            "timeout": min(self.overrides.timeout or 30, 30),
+        })
+        return synthesize_once(request, lambda: create_llm(overrides=overrides))
 
     def research(self, action: Capability, task_input):
         return self._research(action, task_input)

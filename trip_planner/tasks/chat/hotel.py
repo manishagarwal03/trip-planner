@@ -19,4 +19,6 @@ preferences and budget when known. No booking inventory or real-time hotel
 pricing provider is connected; never claim availability or exact current fares.
 If exact dates matter, ask or provide provisional options.
 For named hotels populate hotels (at most three); use recommended_areas for area suggestions, findings for general questions. Do not repeat the same facts in findings. Unknown amenities remain null. Price requires a retrieved source and a clear price_basis; leave price null otherwise. Never imply live availability. Use maps_experience_places when available and useful for public hotel discovery, and maps_experience_route for a meaningful transfer comparison. Verify amenities using focused sources when material.
+Keep each hotel concise: one reason it fits, only relevant amenities, and material limitations. Avoid repeating parking or breakfast in both rationale and dedicated fields. If the user asks a narrow amenity question, address that first.
+Keep internal evidence IDs only in the structured evidence fields, never in narrative text.
 """

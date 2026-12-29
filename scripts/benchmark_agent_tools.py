@@ -42,8 +42,10 @@ def safe_metric(m):
                               "evidence_count", "live_content_used", "provider_attempts", "structured_attempts",
                               "failed_structured_attempts", "unreported_usage_attempts", "context_initial_rejected_count", "context_handled_inline",
                               "resume_pending_ignored", "material_context_change_proposed", "material_flag_only", "context_advisory_transport",
-                              "research_attempts", "research_recovery_failed", "research_unreported_attempts", "research_contract_status")
+                              "synthesis_status", "synthesis_reason", "synthesis_attempts", "research_reused", "research_attempts", "research_recovery_failed", "research_unreported_attempts", "research_contract_status")
            if k in m}
+    if m.get("safe_preflight_failure") is True:
+        out["safe_preflight_failure"] = True
     if type(m.get("flight_schema_omitted")) is bool:
         out["flight_schema_omitted"] = m["flight_schema_omitted"]
     if isinstance(m.get("tool_exposures"), list):
@@ -66,7 +68,7 @@ def safe_metric(m):
         if k in m:
             out[k] = {name: count for name, count in m[k].items()
                       if isinstance(count, (int, float)) and not isinstance(count, bool)}
-    for key, names in (("structured_errors", ("location", "type")),
+    for key, names in (("structured_errors", ("location", "type", "reason")),
                        ("context_rejected_updates", ("field", "reason"))):
         if key in m:
             out[key] = [{name: row[name] for name in names if isinstance(row.get(name), str)}

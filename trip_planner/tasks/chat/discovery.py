@@ -42,4 +42,6 @@ Explicitly exclude any known violation. Do not fill the quota with an unsuitable
 option. Separate plausible but unverified options from researched options. Never
 state that a hard constraint is met simply because a source exists.
 Use suitability_rationale for experiential fit only; place journey facts in the dedicated fields. Keep experiences and feasibility_questions short. Leave findings empty and use candidates for the output.
+Keep each experiential rationale to one short sentence, with two or three highlights. Use short verification notes rather than a long checklist. If candidate_limit is one, return only the strongest suitable provisional option.
+Keep internal evidence IDs only in the structured evidence fields, never in narrative text.
 """

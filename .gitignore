@@ -8,3 +8,4 @@ __pycache__/
 .DS_Store
 trip_planner.egg-info/
 artifacts
+experiments/phase_1/

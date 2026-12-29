@@ -12,11 +12,13 @@ from unittest.mock import patch
 
 
 _ROUTING_SCALARS = (
+    "research_reused", "retained_view", "synthesis_status",
     "intent_guard_used", "execution_type", "lookup_rejected", "direct_lookup",
     "specialist_live_lookup", "response_mode_requested", "response_mode_applied",
     "llm_bypassed", "context_extraction_required", "context_extraction_performed",
     "context_extraction_failed", "replace_trip_location",
     "context_extraction_optional", "context_optional_fallback", "context_handled_inline", "context_advisory_transport",
+    "context_provisional_itinerary",
 )
 _ROUTING_LISTS = (
     "proposed_actions", "requested_actions", "accepted_actions", "pending_actions",

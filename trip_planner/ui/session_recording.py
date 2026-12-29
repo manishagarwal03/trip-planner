@@ -153,7 +153,13 @@ def _live_or_uncertain(result, before, after):
         stage = m.get("stage", "")
         if stage not in {"understand_turn", "extract_context", "turn"} and not stage.startswith("chat_"):
             return True
-        if (m.get("failed") or m.get("live_content_used")
+        safe_preflight = (stage == "understand_turn" and m.get("safe_preflight_failure") is True
+                          and m.get("error_type") in {"ValidationError", "InvalidStructuredOutput"}
+                          and not result["actions"] and routing.get("execution_type") == "direct_reply"
+                          and all(x.get("stage") in {"understand_turn", "turn"} for x in metrics)
+                          and not any(m.get(k) for k in ("tool_calls", "tool_exposures", "web_tool_events",
+                                                            "evidence_count", "provider_attempts", "research_attempts")))
+        if ((m.get("failed") and not safe_preflight) or m.get("live_content_used")
                 or m.get("stage", "").startswith("direct_")
                 or m.get("agent_live_calls") or m.get("agent_live_failures")
                 or m.get("live_tool_events")
@@ -195,7 +201,10 @@ class SessionRecorder:
             self.agent_tools = Counter()
             self.omitted = 0
             self.recorded = 0
+            self.redacted = 0
             self.incomplete = 0
+            self.handled_failures = 0
+            self.synthesis_fallbacks = 0
             self.budget = {}
             _write(self.path / "conversation.md",
                    "# Local UI test conversation\n\n"
@@ -245,6 +254,11 @@ class SessionRecorder:
                        routing=result["routing"], metrics=result["metrics"],
                        budget=result["budget"], pending=result["pending"])
             self.budget = result["budget"]
+            if (any(m.get("failed") for m in result["metrics"])
+                    or result["routing"].get("context_extraction_failed")):
+                self.handled_failures += 1
+            if any(m.get("synthesis_status") == "fallback" for m in result["metrics"]):
+                self.synthesis_fallbacks += 1
             if any(m.get("research_contract_status") == "incomplete"
                    for m in result["metrics"]):
                 self.incomplete += 1
@@ -257,6 +271,11 @@ class SessionRecorder:
                 reply = _clean(result["reply"], allow_links=full)
                 self.recorded += 1
                 row["reply_recorded"] = True
+                row["reply_redacted"] = reply != result["reply"]
+                if row["reply_redacted"]:
+                    self.redacted += 1
+                # Count supporting sources without storing links or provider payloads.
+                row["supporting_source_count"] = len(result.get("sources", []))
             else:
                 self.research_seen = True
                 self.omitted += 1
@@ -286,12 +305,16 @@ class SessionRecorder:
                 "live_or_uncertain_seen": self.live_or_uncertain_seen,
                 "turn_records": "turns/turn_*.json",
                 "research_incomplete_turns": self.incomplete,
+                "handled_failed_turns": self.handled_failures,
+                "synthesis_fallback_turns": self.synthesis_fallbacks,
                 "elapsed_seconds": round(self.elapsed, 3),
                 "reported_token_usage": dict(self.usage),
                 "research_tool_calls": dict(self.tools),
                 "agent_live_calls": dict(self.agent_tools),
                 "shared_budget_latest": self.budget,
                 "conversation_replies_recorded": self.recorded,
+                "replies_redacted": self.redacted,
+                "replies_fully_recorded": self.recorded - self.redacted,
                 "replies_omitted": self.omitted,
                 "limitations": "Reported usage may omit failed calls. Live/uncertain research "
                 "replies are not recorded. No automated factual score. Budget is process-wide."}

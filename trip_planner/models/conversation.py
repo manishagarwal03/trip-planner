@@ -176,6 +176,9 @@ class IntentFields(DomainModel):
     resume_pending: bool = False
     candidate_limit: int = 3
     compare_previous_candidates: bool = False
+    # A display request over retained research, not permission for a fresh lookup.
+    retained_view: str = ""
+    selected_candidate: str = ""
     reply: str = ""
     follow_up_question: str = ""
     # Flat scalar fields avoid the nested constrained grammar that previously
@@ -184,6 +187,13 @@ class IntentFields(DomainModel):
     tool_name: str = ""
     tool_arguments: str = ""
     response_mode: str = ""
+
+    @field_validator("retained_view")
+    @classmethod
+    def valid_retained_view(cls, value):
+        if value not in {"", "recommend_one", "compare", "recap"}:
+            raise ValueError("Unknown retained answer view")
+        return value
 
     @field_validator("execution_type")
     @classmethod
@@ -307,6 +317,9 @@ class IntentWireFields(DomainModel):
     resume_pending: bool = False
     candidate_limit: int = 3
     compare_previous_candidates: bool = False
+    # A display request over retained research, not permission for a fresh lookup.
+    retained_view: str = ""
+    selected_candidate: str = ""
     reply: str = ""
     follow_up_question: str = ""
     execution_type: ExecutionType
@@ -384,6 +397,7 @@ class RouterInput(TaskInput):
     recent_messages: list[Message]
     candidate_names: list[str]
     available_reports: list[str]
+    candidate_summaries: list[dict] = Field(default_factory=list)
     message: str
     current_date: date
     pending_actions: list[PendingAction] = Field(default_factory=list)
@@ -396,7 +410,7 @@ class RouterInput(TaskInput):
                                          exclude_none=True, exclude_defaults=True)
         # Drop empty reference collections; keep explicit availability/pending
         # state so absence cannot imply a tool or an unfinished request.
-        for key in ("candidate_names", "available_reports", "recent_messages"):
+        for key in ("candidate_names", "candidate_summaries", "available_reports", "recent_messages"):
             if not reference.get(key):
                 reference.pop(key, None)
         # The confirmed state already captures a successful setup acknowledgement.
@@ -472,6 +486,7 @@ class SpecialistInput(TaskInput):
 
 class TurnResult(DomainModel):
     reply: str
+    sources: list[dict[str, str]] = Field(default_factory=list)
     actions: list[Capability] = Field(default_factory=list)
     metrics: list[dict] = Field(default_factory=list)
     routing: dict = Field(default_factory=dict)
