@@ -24,6 +24,8 @@ def required_research(action, message):
     action = Capability(action)
     text = message.casefold()
     req = []
+    if action == Capability.DISCOVERY:
+        return ("search",)
     if action == Capability.VISA:
         return ("search", "extract")
     if action == Capability.HOTEL and re.search(r"\b(?:current|live) place information\b", text):

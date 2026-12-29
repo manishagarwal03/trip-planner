@@ -19,6 +19,7 @@ class ResearchSession:
         self.evidence: dict[str, ResearchEvidence] = {}
         self.discovered_urls: set[str] = set()
         self.map_routes: dict[str, dict] = {}
+        self.visa_extracts: dict[str, str] = {}  # transient, never in metrics or state
         self._prefix = uuid4().hex[:12]
         self.required_research = ()
         self.recovery_allowed = None
@@ -91,6 +92,12 @@ class ResearchSession:
     def model_payload(self, kind: str, data: dict) -> str:
         # Legacy research workflows keep their original response format.
         output, event = serialize_tool_payload(kind, data, compact=self.stage.startswith("chat_"))
+        if self.stage == "chat_visa" and kind == "extract":
+            # Store only the exact bounded text provided to the specialist.
+            import json
+            for item in json.loads(output).get("results", []):
+                if item.get("evidence_id"):
+                    self.visa_extracts[item["evidence_id"]] = item.get("content", "")
         self.tool_payload_events.append(event)
         return output
 

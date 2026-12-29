@@ -1,5 +1,6 @@
 """CrewAI execution adapter; the in-memory flow can be tested with a fake runtime."""
 from time import perf_counter
+from decimal import InvalidOperation
 from crewai import Crew, Process
 from pydantic import ValidationError
 
@@ -12,8 +13,8 @@ from trip_planner.services.country_names import exact_country_name
 from trip_planner.tasks.conversation import get_task_definition
 from trip_planner.tasks.chat.router import UnderstandTurnTask
 from trip_planner.tasks.chat.context import ExtractContextTask
-from trip_planner.services.conversation_policy import _contains, has_material_context_rejection
-from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport
+from trip_planner.services.conversation_policy import _contains, _value, has_material_context_rejection, actionable_context_rejections
+from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows
 
 
 class InvalidStructuredOutput(RuntimeError):
@@ -129,6 +130,7 @@ class ConversationRuntime:
         if self.context_proposal_observer is not None:
             self.context_proposal_observer("initial", proposal)
         raw_proposal = proposal
+        proposal = normalize_research_proposal(proposal, task_input.context)
         proposal = normalize_pending_proposal(proposal, task_input.pending_actions)
         metric["resume_pending_ignored"] = raw_proposal.resume_pending and not proposal.resume_pending
         metric["material_context_change_proposed"] = raw_proposal.material_context_change
@@ -145,19 +147,43 @@ class ConversationRuntime:
             context=task_input.context, unchanged=unchanged)
         metric["context_initial_rejected_count"] = len(rejected)
         accepted_fields = {row.field.value for row in validated.updates}
-        fields = {row["field"] for row in rejected} - accepted_fields - {"unknown_field"}
+        fields = {row["field"] for row in actionable_context_rejections(
+            proposal, task_input.context, rejected)} - accepted_fields - {"unknown_field"}
         missing_material = not advisory_only and material_change_requested(proposal) and (
             not validated.updates or (proposal.actions and not has_material_context_rejection(
                 [{"field": row.field.value} for row in validated.updates])))
         # Never repeat a successful intent decision merely to optimize wording.
         # Correct rejected context rows or recover a genuinely missing material
         # delta using the same Concierge task, retaining the original intent.
-        if (fields or missing_material) and metric["structured_attempts"] == 1:
+        audit = needs_context_audit(proposal, task_input.context)
+        # Semantic (not just schema/quote) review for the accuracy pass. A
+        # corrected row can supersede a rejected one, never a grounded value.
+        if audit:
+            valid_fields = set()
+            for row in validated.updates:
+                try:
+                    _value(row, task_input.current_date,
+                           {p.required_field for p in task_input.pending_actions})
+                    valid_fields.add(row.field.value)
+                except (ValueError, InvalidOperation, ValidationError):
+                    pass  # retain original rejection if the audit cannot repair it
+            fields |= accepted_fields - valid_fields
+            accepted_fields = valid_fields
+        if (fields or missing_material or audit) and metric["structured_attempts"] == 1:
             hint = ("Retain the original routing intent. Return a complete structured response, "
                     "but only correct these rejected context fields: " + ", ".join(sorted(fields))
                     + ". Copy exact evidence from the latest message, omit unsupported values.")
             if missing_material:
                 hint += " A required material delta is missing. Include newly stated required facts; do not repeat old state."
+            if audit:
+                hint += (" Accuracy review: independently scan the entire latest user message for EVERY explicitly stated "
+                         "trip fact and mandatory constraint, even when omitted by the first extraction. "
+                         "Return all grounded rows, including explicit origin/destination, nonstop and maximum flight "
+                         "duration, party only if explicitly given, and passport/residence. "
+                         "For stated land travel or geographic restrictions, capture origin_country, travel_scope, "
+                         "mobility_preferences, max_drive_hours and explicit party_size independently, even "
+                         "when another row quotes a sentence containing that requirement. "
+                         "Do not guess missing facts. Keep original research intent.")
             repair_input = task_input.model_copy(update={"retry_hint": hint})
             try:
                 repair, repair_metric = self._execute_structured(UnderstandTurnTask, repair_input, max_attempts=1)
@@ -165,12 +191,30 @@ class ConversationRuntime:
                     self.context_proposal_observer("repair", repair)
                 corrected, _ = validate_context_rows(repair, task_input.message,
                     context=task_input.context, unchanged=unchanged)
-                additions = [row for row in corrected.updates
-                             if row.field.value not in accepted_fields
-                             and (missing_material or row.field.value in fields)]
-                additions = additions[:24-len(validated.updates)]
-                validated = ContextExtraction(updates=validated.updates + additions)
+                additions = []
+                for row in corrected.updates:
+                    if (row.field.value in accepted_fields or
+                            not (missing_material or audit or row.field.value in fields)):
+                        continue
+                    if audit:
+                        try:
+                            _value(row, task_input.current_date,
+                                   {p.required_field for p in task_input.pending_actions})
+                        except (ValueError, InvalidOperation, ValidationError):
+                            continue
+                    additions.append(row)
+                # Replacing invalid original rows is allowed only after the
+                # narrowly scoped audit and a successful local validation.
                 fixed = {row.field.value for row in additions}
+                retained = [row for row in validated.updates if row.field.value not in fixed]
+                additions = additions[:24-len(retained)]
+                fixed = {row.field.value for row in additions}
+                retained = [row for row in validated.updates if row.field.value not in fixed]
+                validated = ContextExtraction(updates=(retained + additions)[:24])
+                if audit:
+                    validated = merge_additive_review_rows(
+                        validated, corrected, accepted_fields, task_input.current_date,
+                        {p.required_field for p in task_input.pending_actions})
                 rejected = [row for row in rejected if row["field"] not in fixed]
             except StructuredExecutionError as exc:
                 repair_metric = exc.metric
@@ -276,7 +320,27 @@ class ConversationRuntime:
         # Projection affects only the serialized prompt, not the validated
         # trip context or live tool authorization.
         task_input = task_input.model_copy(update={"capability": action})
-        report, metric = execute(task_input)
+        # Mandatory exact flight queries can be executed directly within the
+        # same specialist session. No extra LLM call, no extra provider credits.
+        # The existing lookup validator and shared quota remain authoritative.
+        if session.live and session.required_research == ("flights",):
+            args = session.live.explicit_flight_arguments()
+            if args is not None:
+                data = session.live.flights(args)
+                session.live.limits.pop("flights", None)
+                task_input = task_input.model_copy(update={
+                    "prefetched_research": session.model_payload("flights", data)})
+        try:
+            report, metric = execute(task_input)
+        except Exception as exc:
+            if not (task_input.prefetched_research and session.live and session.live.used):
+                raise
+            # Preserve the already acquired paid result for direct display even
+            # if itinerary synthesis fails. Never replay the provider payload.
+            report = definition.output_model()
+            metric = {"stage": definition.name, "research_recovery_failed": True,
+                      "token_usage": getattr(exc, "token_usage", {}),
+                      "error_type": type(exc).__name__}
         outcomes = evaluate(session, session.required_research)
         missing = retryable(session, outcomes)
         metric["research_attempts"] = 1

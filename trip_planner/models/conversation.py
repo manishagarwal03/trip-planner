@@ -2,7 +2,7 @@
 from datetime import date
 import json
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, WithJsonSchema, field_validator, model_validator
 from trip_planner.models.common import DomainModel
@@ -41,6 +41,10 @@ class PartialTravellerGroup(DomainModel):
 class TripContext(DomainModel):
     """Partial request: unlike TripRequest, unknowns need not be invented."""
     origin: str | None = None
+    origin_country: str | None = None
+    travel_scope: Literal["domestic", "international"] | None = None
+    max_drive_hours: float | None = Field(default=None, gt=0)
+    party_size: int | None = Field(default=None, ge=1)
     destination: str | None = None
     destination_country: str | None = None
     base_city: str | None = None
@@ -102,6 +106,10 @@ class Message(DomainModel):
 
 class ContextField(StrEnum):
     ORIGIN = "origin"
+    ORIGIN_COUNTRY = "origin_country"
+    TRAVEL_SCOPE = "travel_scope"
+    MAX_DRIVE_HOURS = "max_drive_hours"
+    PARTY_SIZE = "party_size"
     DESTINATION = "destination"
     DESTINATION_COUNTRY = "destination_country"
     BASE_CITY = "base_city"
@@ -129,6 +137,7 @@ class ContextField(StrEnum):
     RESIDENCE_STATUS = "residence_status"
     ACCOMMODATION = "accommodation_preferences"
     MOBILITY = "mobility_preferences"
+    NOTES = "notes"
 
 
 # Gemini compiles structured output schemas into a constrained grammar.
@@ -166,6 +175,7 @@ class IntentFields(DomainModel):
     intent_quote: str = ""
     resume_pending: bool = False
     candidate_limit: int = 3
+    compare_previous_candidates: bool = False
     reply: str = ""
     follow_up_question: str = ""
     # Flat scalar fields avoid the nested constrained grammar that previously
@@ -296,6 +306,7 @@ class IntentWireFields(DomainModel):
     intent_quote: str = ""
     resume_pending: bool = False
     candidate_limit: int = 3
+    compare_previous_candidates: bool = False
     reply: str = ""
     follow_up_question: str = ""
     execution_type: ExecutionType
@@ -431,10 +442,14 @@ class SpecialistInput(TaskInput):
     context: TripContext
     message: str
     previous_findings: list[Finding] = Field(default_factory=list)
+    prior_candidates: list[str] = Field(default_factory=list)
+    compare_previous_candidates: bool = False
     pending_request: str | None = None
     candidate_limit: int = Field(default=3, ge=1, le=5)
     research_retry_hint: str = ""
     research_draft: str = ""
+    # Transient provider data for this execution only, never conversation state.
+    prefetched_research: str = ""
     # Prompt projection only; full confirmed state remains in Flow and tools.
     capability: Capability | None = None
 

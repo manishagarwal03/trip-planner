@@ -10,13 +10,13 @@ from trip_planner.models.visa import VisaResearchReport
 from trip_planner.models.plan import ItineraryReport
 from trip_planner.services.candidate_validation import normalize_country, normalize_text
 from trip_planner.services.research import ResearchSession
-from trip_planner.services.conversation_policy import excluded_keys
+from trip_planner.services.conversation_policy import excluded_keys, _mentioned
 from trip_planner.services.visa_authority import official_entry_source, authority_domains
 
 
 def prune_evidence(state: ConversationState) -> None:
     keep = {eid for c in state.discoveries for eid in
-            c.evidence_ids + c.duration_evidence_ids + c.nonstop_evidence_ids}
+            c.evidence_ids + c.duration_evidence_ids + c.nonstop_evidence_ids + c.drive_evidence_ids}
     for report in state.reports.values():
         for item in report_findings(report):
             keep.update(item.evidence_ids)
@@ -55,7 +55,7 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
             invalidate.add("transport")
     if changed & {"places_of_interest", "itinerary_pace"}:
         invalidate.add("itinerary")
-    if changed & {"origin", "start_date", "return_date", "travel_window", "duration_days", "travellers"}:
+    if changed & {"origin", "origin_country", "travel_scope", "max_drive_hours", "party_size", "start_date", "return_date", "travel_window", "duration_days", "travellers"}:
         invalidate.update(("transport", "hotel", "visa", "itinerary"))
         clear_discovery = True
     if changed & {"passport_nationalities", "residence_country", "residence_status"}:
@@ -86,7 +86,10 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
         invalidate.update(("hotel", "itinerary"))
     if "mobility_preferences" in changed:
         invalidate.update(("transport", "itinerary"))
-    # Notes do not encode hard constraints. Keep unaffected research.
+        clear_discovery = True
+    if "notes" in changed:
+        clear_discovery = True
+        invalidate.update(("transport", "hotel", "visa", "itinerary"))
     removed = []
     for key in list(state.reports):
         if key in invalidate:
@@ -141,15 +144,27 @@ def resolve_actions(decision: TurnDecision) -> tuple[list[Capability], list[str]
 
 
 def validate_discovery(report: DiscoveryReport, ctx: TripContext,
-                       session: ResearchSession, limit: int = 3) -> DiscoveryReport:
+                       session: ResearchSession, limit: int = 3, *, comparison_candidates=None) -> DiscoveryReport:
     excluded = excluded_keys(ctx.constraints.excluded_countries)
     seen = set()
     accepted = []
+    allowed = None if comparison_candidates is None else {
+        (normalize_text(c.city_or_region), normalize_country(c.country))
+        for c in comparison_candidates}
     for c in report.candidates:
         key = (normalize_text(c.city_or_region), normalize_country(c.country))
-        if key in seen or key[1] in excluded:
+        if key in seen or key[1] in excluded or (allowed is not None and key not in allowed):
+            continue
+        if (ctx.origin_country and ctx.travel_scope and
+                ((key[1] == normalize_country(ctx.origin_country)) != (ctx.travel_scope == "domestic"))):
             continue
         seen.add(key)
+        c.drive_evidence_ids = session.valid_ids(c.drive_evidence_ids, {"search", "extract"})
+        if not c.drive_evidence_ids:
+            c.estimated_drive_hours = None
+        if (ctx.max_drive_hours is not None and c.estimated_drive_hours is not None
+                and c.estimated_drive_hours > ctx.max_drive_hours):
+            continue
         c.evidence_ids = session.valid_ids(c.evidence_ids, {"search", "extract"})
         c.duration_evidence_ids = session.valid_ids(c.duration_evidence_ids, {"search", "extract"})
         c.nonstop_evidence_ids = session.valid_ids(c.nonstop_evidence_ids, {"search", "extract"})
@@ -163,7 +178,7 @@ def validate_discovery(report: DiscoveryReport, ctx: TripContext,
             continue
         if ctx.constraints.direct_flights_only and c.nonstop is False:
             continue
-        c.evidence_ids = list(dict.fromkeys(c.evidence_ids + c.duration_evidence_ids + c.nonstop_evidence_ids))
+        c.evidence_ids = list(dict.fromkeys(c.evidence_ids + c.duration_evidence_ids + c.nonstop_evidence_ids + c.drive_evidence_ids))
         accepted.append(c)
         if len(accepted) == limit:
             break
@@ -343,6 +358,45 @@ def validate_report(report: SpecialistReport, session: ResearchSession,
                 entry.status = "unresolved"
             elif entry.status == "visa_free" and re.search(r"\b(?:visa (?:is )?required|must obtain a visa)\b", text):
                 entry.status = "unresolved"
+        if session.stage == "chat_visa":
+            def quotes_match(quotes, refs):
+                texts = [" ".join(session.visa_extracts.get(ref, "").split()) for ref in refs]
+                return bool(quotes) and all(
+                    len(" ".join(q.split())) >= 20 and
+                    any(" ".join(q.split()) in source for source in texts)
+                    for q in quotes)
+            if ctx and ctx.passport_nationalities:
+                report.entry_requirements = [e for e in report.entry_requirements
+                    if any(_mentioned(e.passport_nationality, nationality)
+                           for nationality in ctx.passport_nationalities)]
+            for entry in report.entry_requirements:
+                # Conditions must be copied from the cited scope excerpts;
+                # the model cannot add unsupported paraphrased conditions.
+                condition_supported = all(
+                    any(" ".join(c.split()) in " ".join(q.split()) for q in entry.rule_quotes)
+                    for c in entry.conditions)
+                if not quotes_match(entry.rule_quotes, entry.evidence_ids) or not condition_supported:
+                    entry.status = "unresolved"
+                    entry.conditions = []
+                    entry.required_documents = []
+                if (not quotes_match(entry.document_quotes, entry.evidence_ids)
+                    or not all(any(" ".join(doc.split()) in " ".join(q.split())
+                                   for q in entry.document_quotes) for doc in entry.required_documents)
+                    or (entry.status in {"visa_free", "conditional_exemption"}
+                        and any(re.search(r"\bvisa (?:application|requests?)\b|\bapply for (?:a )?visa\b",
+                                          q, re.I) for q in entry.document_quotes))):
+                    entry.required_documents = []
+                if entry.status == "unresolved":
+                    entry.conditions = []
+                    entry.required_documents = []
+                # Do not persist source text in conversation reports.
+                entry.rule_quotes = []
+                entry.document_quotes = []
+            # Prevent unscoped facts or duplicate visa/application checklists
+            # from bypassing the structured eligibility check.
+            report.findings = []
+            report.additional_documents = []
+            report.limitations = ["Verify any remaining entry conditions and document requirements with the official authority before travel."]
         # Multiple conflicting statuses for the same traveller are unresolved.
         groups = {}
         for entry in report.entry_requirements:
@@ -352,6 +406,8 @@ def validate_report(report: SpecialistReport, session: ResearchSession,
             if len({entry.status for entry in entries}) > 1:
                 for entry in entries:
                     entry.status = "unresolved"
+                    entry.conditions = []
+                    entry.required_documents = []
         if not report.entry_requirements or all(e.status == "unresolved" for e in report.entry_requirements):
             report.limitations.insert(0, "No sufficiently clear official extracted source supports a definitive entry requirement; eligibility remains unresolved.")
     elif isinstance(report, ItineraryReport):
@@ -466,18 +522,50 @@ def supporting_findings(state: ConversationState, action: Capability) -> list[Fi
     return findings
 
 
-def render_discovery(report: DiscoveryReport, ctx: TripContext) -> str:
-    lines = ["Here are the provisional destination options I found. Availability and total trip cost are not confirmed:"]
+def render_discovery(report: DiscoveryReport, ctx: TripContext, *, comparison=False) -> str:
+    lines = ["Destination options are provisional. Availability, total trip cost and source applicability are not confirmed."]
+    def missing(c):
+        return (bool(ctx.notes) or not c.evidence_ids
+                or (ctx.travel_scope is not None and not ctx.origin_country)
+                or (ctx.max_drive_hours is not None and c.estimated_drive_hours is None)
+                or (ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is None)
+                or (ctx.constraints.direct_flights_only and c.nonstop is not True))
+    if comparison and len(report.candidates) > 1:
+        best = report.candidates[0]
+        lines.append(f"**Best provisional fit among the returned options: {best.city_or_region}, {best.country}.**")
+    last_group = None
+    # Preserve the same ordering as the retained shortlist for ordinal follow-ups.
     for c in report.candidates:
-        parts = [c.rationale, _labeled("Experiences", c.relevant_experiences),
+        group = missing(c)
+        if group != last_group:
+            lines.append("\n**Additional possibilities — mandatory constraints unverified**" if group else
+                         "\n**Options with retrieved related sources — applicability still to verify**")
+            last_group = group
+        flight_unknown = ((ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is None)
+                          or (ctx.constraints.direct_flights_only and c.nonstop is None))
+        # Keep the experiential rationale, but do not repeat an unsupported
+        # transport claim from free text when connectivity is unknown.
+        duration_unknown = ctx.max_drive_hours is not None and c.estimated_drive_hours is None
+        rationale = c.rationale
+        if (flight_unknown or duration_unknown) and re.search(
+                r"\b(?:flight|fly|nonstop|direct|driv\w*|road|hours?|hrs?|minutes?|mins?)\b", rationale, re.I):
+            rationale = "The required journey connectivity or duration has not been established."
+        if comparison and c.comparison_rationale:
+            rationale += " " + c.comparison_rationale if not (flight_unknown or duration_unknown) else (
+                " " + c.comparison_rationale if not re.search(
+                    r"\b(?:flight|fly|nonstop|direct|driv\w*|road|hours?|hrs?|minutes?|mins?)\b",
+                    c.comparison_rationale, re.I) else "")
+        parts = [rationale, _labeled("Experiences", c.relevant_experiences),
                  _labeled("To verify", c.feasibility_questions)]
+        if c.estimated_drive_hours is not None:
+            parts.append(f"Source-reported one-way drive estimate: {c.estimated_drive_hours:g}h (not live traffic).")
+        elif duration_unknown:
+            parts.append("The requested driving limit is unverified.")
         if c.estimated_max_flight_hours is not None:
-            parts.append(f"Indicative longest flight segment: {c.estimated_max_flight_hours:g}h.")
+            parts.append(f"Source-reported maximum flight duration (check both directions): {c.estimated_max_flight_hours:g}h.")
         if c.nonstop is not None:
             parts.append("Nonstop route indicated." if c.nonstop else "Connection indicated.")
-        if (not c.evidence_ids
-                or (ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is None)
-                or (ctx.constraints.direct_flights_only and c.nonstop is None)):
+        if missing(c):
             parts.append("Some mandatory constraints remain unverified; this is a possible candidate, not a confirmed match.")
         refs = ", ".join(c.evidence_ids)
         lines.append(f"- **{c.city_or_region}, {c.country}** — {' '.join(parts)}" +

@@ -79,7 +79,10 @@ class ResearchTask(BaseTask):
             + f"\nCall ceilings: search={budget.search_calls}, "
               f"extract={budget.extract_calls}, maps={budget.maps_calls}."
         )
-        description += instructions(sorted(session.recovery_allowed) if session.recovery_allowed is not None else session.required_research)
+        required = sorted(session.recovery_allowed) if session.recovery_allowed is not None else session.required_research
+        if session.live and session.live.outcomes.get("flights") and "flights" not in session.live.limits:
+            required = [kind for kind in required if kind != "flights"]
+        description += instructions(required)
         if session.required_research:
             description += "\nIf research_retry_hint is supplied, it is application-generated. Correct only that missing work. The research_draft is an unverified previous attempt, not new evidence. Use only evidence actually retrieved in this task."
         live_tools = build_live_tools(session.live)
@@ -88,6 +91,11 @@ class ResearchTask(BaseTask):
         if session.live and session.live.flight_schema_omitted:
             description += ("\nFlight lookup unavailable: confirmed passenger counts and a departure date "
                             "are required. If relevant, explain missing prerequisites; never invent fares.")
+        if session.live and session.live.outcomes.get("flights") and "flights" not in session.live.limits:
+            description += ("\nThe application has already performed the explicitly requested flight search. "
+                            "Read prefetched_research as tool output; use its evidence IDs and actual timing "
+                            "in the plan. Never repeat the lookup or invent missing flights. "
+                            "A failed or empty result is not a booking or a confirmed itinerary.")
         if live_tools:
             description += (
                 "\nLIVE TOOL RULES: Required calls follow the research contract; optional calls only when material. "

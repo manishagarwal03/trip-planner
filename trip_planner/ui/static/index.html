@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="trip-session" content="__LOCAL_SESSION_TOKEN__">
+  <title>Trip Planner</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar"><div class="brand"><div class="brandmark" aria-hidden="true">✳</div><div><h1>Trip Planner</h1><span>Personal travel concierge</span></div></div><button id="reset" class="secondary">＋ New trip</button></header>
+  <main class="layout">
+    <section class="chat" aria-label="Trip conversation">
+      <div class="conversation" id="conversation" role="log" aria-live="polite" aria-label="Messages">
+        <div id="welcome" class="welcome">
+          <div class="brandmark hero-mark" aria-hidden="true">✳</div>
+          <h2>Where would you like to go?</h2>
+          <p>Tell me where you're starting, what you enjoy and any constraints. We'll plan the rest together.</p>
+          <div class="suggestions">
+            <button class="suggestion" data-prompt="Suggest three international destinations for a five-day family vacation from Dubai, with direct flights under four hours.">Explore destinations <span>Start with your preferences →</span></button>
+            <button class="suggestion" data-prompt="We are a family of three, planning a four-day domestic road trip from Bengaluru in India. Recommend destinations within five hours of driving.">Plan a road trip <span>Find places within reach →</span></button>
+            <button class="suggestion" data-prompt="I live in Dubai and want to visit Georgia for five days. Do I need a visa?">Check entry requirements <span>Understand visa rules →</span></button>
+            <button class="suggestion" data-prompt="Help me create a relaxed five-day itinerary for a family vacation in Tbilisi, Georgia.">Build an itinerary <span>Make the most of each day →</span></button>
+          </div>
+        </div>
+      </div>
+      <div id="progress" class="progress" hidden aria-live="polite"><span class="spinner"></span><span id="progress-label">Working on your request…</span></div>
+      <form id="compose" class="compose">
+        <label class="sr-only" for="message">Your message</label>
+        <textarea id="message" rows="2" maxlength="6000" required placeholder="Ask about destinations, flights, hotels or your itinerary…"></textarea>
+        <button id="send" type="submit" aria-label="Send message">↑</button>
+      </form>
+      <p class="privacy">Confirm live prices, travel times and entry requirements before booking. Don't enter private document numbers.</p>
+    </section>
+    <aside class="sidebar">
+      <section class="panel">
+        <h2>Confirmed trip details</h2>
+        <p class="subtle">Updated as you chat.</p>
+        <dl id="context" class="facts"><div><dt>Origin</dt><dd>Not set</dd></div><div><dt>Destination</dt><dd>Not set</dd></div></dl>
+        <div id="pending"></div>
+      </section>
+      <section class="panel">
+        <h2>Live lookup budget</h2>
+        <dl id="budget" class="facts compact"><div><dt>Maps</dt><dd>—</dd></div><div><dt>Flights</dt><dd>—</dd></div></dl>
+        <p class="subtle">New trips do not replenish the session's lookup limits.</p>
+      </section>
+      <section class="panel diagnostics">
+        <details><summary>Last-turn diagnostics</summary><p class="subtle">Execution data only — not an accuracy score.</p><div id="diagnostics"><p class="subtle">Send a message to see routing and tool usage.</p></div></details>
+        <dl id="models" class="facts compact"></dl>
+      </section>
+      <p class="local-note"><span class="dot"></span> Local session · No chat archive</p>
+    </aside>
+  </main>
+</body>
+</html>

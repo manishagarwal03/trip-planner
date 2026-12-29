@@ -18,6 +18,7 @@ class DestinationCandidate(DomainModel):
         default_factory=list
     )
 
+
 class DestinationDiscoveryResult(DomainModel):
     candidates: list[DestinationCandidate] = Field(
         default_factory=list
@@ -81,6 +82,9 @@ class DiscoveryOption(DestinationCandidate):
     )
     estimated_max_flight_hours: float | None = Field(default=None, gt=0)
     nonstop: bool | None = None
+    estimated_drive_hours: float | None = Field(default=None, gt=0)
+    drive_evidence_ids: list[str] = Field(default_factory=list)
+    comparison_rationale: str | None = None
     duration_evidence_ids: list[str] = Field(default_factory=list)
     nonstop_evidence_ids: list[str] = Field(default_factory=list)
 

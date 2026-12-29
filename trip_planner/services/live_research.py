@@ -177,6 +177,39 @@ class LiveResearchSession:
             self.sources.extend(f"  {warning}" for warning in result.warnings)
         return data
 
+    def explicit_flight_arguments(self):
+        """Narrow unambiguous case only; no inferred IATA, dates, or party.
+        Other requests retain the agent's existing validated tool path.
+        """
+        if "flights" not in self.limits:
+            return None
+        ctx = self.conversation.context
+        party = ctx.travellers
+        msg = self.message
+        # Only explicitly directed airport-code pairs, not arbitrary capitalized words.
+        pairs = re.findall(r"\bfrom\s+([A-Z]{3})\s+to\s+([A-Z]{3})\b", msg)
+        if len(pairs) != 1 or not ctx.start_date or not party:
+            return None
+        if party.adults is None or party.children_count is None or not _mentioned(ctx.start_date.isoformat(), msg):
+            return None
+        if not re.search(r"\b(?:round[- ]trip|one[- ]way)\b", msg, re.I):
+            return None
+        # Avoid prefetch for requests with additional fare preferences not parsed here.
+        if re.search(r"\b(?:infants?|business|first class|premium|USD|EUR|GBP|INR|currency|multi.city)\b", msg, re.I):
+            return None
+        if ctx.return_date and _mentioned(ctx.return_date.isoformat(), msg) and re.search(r"\bround[- ]trip\b", msg, re.I):
+            trip_type = "round_trip"
+        elif not ctx.return_date and re.search(r"\bone[- ]way\b", msg, re.I):
+            trip_type = "one_way"
+        else:
+            return None
+        origin, destination = pairs[0]
+        return dict(origin=origin, destination=destination,
+                    departure_date=ctx.start_date.isoformat(),
+                    return_date=ctx.return_date.isoformat() if ctx.return_date else None,
+                    trip_type=trip_type, adults=party.adults, children=party.children_count,
+                    max_results=3)
+
     def flights(self, args):
         # Same strict validation as the direct lookup, including grounded dates,
         # passenger counts, airport codes and stored flight constraints.

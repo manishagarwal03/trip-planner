@@ -21,6 +21,14 @@ dev = [
     "pytest>=8.0,<10.0",
 ]
 
+ui = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+]
+
+[tool.setuptools.package-data]
+"trip_planner.ui" = ["static/*.html", "static/*.css", "static/*.js"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["trip_planner*"]
@@ -29,6 +37,3 @@ include = ["trip_planner*"]
 testpaths = ["tests"]
 addopts = "-v"
 pythonpath = ["."]
-filterwarnings = [
-    "ignore::DeprecationWarning:crewai\\..*",
-]

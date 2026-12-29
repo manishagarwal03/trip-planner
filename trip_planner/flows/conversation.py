@@ -17,7 +17,7 @@ from trip_planner.services.conversation import (
 
 
 from trip_planner.services.conversation_policy import (prepare_decision,
-    can_continue_without_context, has_material_context_rejection)
+    can_continue_without_context, has_material_context_rejection, blocking_context_rejections)
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
@@ -64,12 +64,14 @@ class ConversationFlow(Flow[TurnState]):
         self._live_policy = live_policy or LiveToolPolicy()
         self._shared_lookups = shared_lookups
         self._display_reply = None
+        self._prior_discoveries = []
         self.state.conversation = conversation.model_copy(deep=True)
         self.state.message = message
 
     @start()
     def understand(self):
         state = self.state.conversation
+        self._prior_discoveries = list(state.discoveries)
         greeting = re.fullmatch(r"(?:hi|hello|hey|how are you|hi[, ]+how are you)[.!? ]*", self.state.message, re.I)
         if greeting:
             decision = RouterDecision(reply="Hello! How can I help with your travel plans?")
@@ -166,7 +168,8 @@ class ConversationFlow(Flow[TurnState]):
             })
             rejected = self.state.routing.get("rejected_updates", [])
             if (intent.context_extraction_required and intent.actions
-                    and (has_material_context_rejection(rejected)
+                    and (blocking_context_rejections(intent, state.context, rejected,
+                                                     proposed_context=self.state.decision.context)
                          or (intent.context_extraction_optional
                              and not can_continue_without_context(intent, state.context, rejected, updates)))):
                 # Do not publish a partial material change or dispatch paid
@@ -295,8 +298,15 @@ class ConversationFlow(Flow[TurnState]):
                     context=state.context, message=self.state.message,
                     pending_request=next((p.request for p in self.state.resumed if p.action == action), None),
                     previous_findings=previous,
+                    prior_candidates=[f"{c.city_or_region}, {c.country}" for c in self._prior_discoveries]
+                        if action == Capability.DISCOVERY else [],
+                    compare_previous_candidates=bool(action == Capability.DISCOVERY
+                        and getattr(self._proposal, "compare_previous_candidates", False)),
                     candidate_limit=self.state.decision.candidate_limit,
                 )
+                if task_input.compare_previous_candidates and not task_input.prior_candidates:
+                    sections.append("I don't have a retained shortlist to compare. Please name the options you want compared.")
+                    continue
                 policy = self._live_policy
                 if advisory:
                     policy = replace(policy, flights=False, current_message_routes_only=True)
@@ -330,12 +340,17 @@ class ConversationFlow(Flow[TurnState]):
                     state.evidence.extend(session.evidence.values())
                 if action == Capability.DISCOVERY:
                     report = validate_discovery(report, state.context, session,
-                                                self.state.decision.candidate_limit)
-                    rendered = render_discovery(report, state.context)
+                                                self.state.decision.candidate_limit,
+                                                comparison_candidates=self._prior_discoveries
+                                                    if task_input.compare_previous_candidates else None)
+                    rendered = render_discovery(report, state.context, comparison=task_input.compare_previous_candidates)
                     if transient:
-                        state.discoveries = []
+                        if not task_input.compare_previous_candidates:
+                            state.discoveries = []
                     else:
-                        state.discoveries = report.candidates
+                        # A comparison must not erase the original shortlist.
+                        if not task_input.compare_previous_candidates:
+                            state.discoveries = report.candidates
                         for c in report.candidates:
                             used_ids.update(c.evidence_ids)
                 else:

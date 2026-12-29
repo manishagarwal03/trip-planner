@@ -13,6 +13,9 @@ class EntryRequirement(DomainModel):
     status: Literal[
         "visa_required", "visa_free", "visa_on_arrival", "evisa", "conditional_exemption", "unresolved"
     ] = "unresolved"
+    # Exact excerpts, checked against the task-local official extract.
+    rule_quotes: list[str] = Field(default_factory=list)
+    document_quotes: list[str] = Field(default_factory=list)
     conditions: list[str] = Field(default_factory=list)
     required_documents: list[str] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)

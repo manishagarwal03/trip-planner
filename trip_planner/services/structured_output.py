@@ -3,8 +3,8 @@ from decimal import Decimal, InvalidOperation
 import re
 
 from pydantic import ValidationError
-from trip_planner.models.conversation import ContextField, ContextUpdate, ContextExtraction, IntentProposal, ContextUpdateProposal, ConversationProposal, CombinedTurnDecision, Capability
-from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS
+from trip_planner.models.conversation import ContextField, ContextUpdate, ContextExtraction, ExecutionType, IntentProposal, ContextUpdateProposal, ConversationProposal, CombinedTurnDecision, Capability
+from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS, actionable_context_rejections, _value, is_additive_list_update
 from trip_planner.services.country_names import exact_country_name
 
 
@@ -174,6 +174,79 @@ def validate_context_rows(proposal, message, *, context=None, unchanged=None):
 
 
 
+def merge_additive_review_rows(initial, reviewed, accepted_fields, current_date, pending_fields=()):
+    """Merge newly grounded list values, never overwrite an accepted scalar.
+
+    Both input sets have already passed current-message quote validation. Each
+    appended row keeps its own evidence. Skip clear/replacement operations and
+    fields with conflicting or invalid original rows. Preserve the 24-row cap.
+    """
+    rows = list(initial.updates)
+    for row in reviewed.updates:
+        field = row.field.value
+        if field not in accepted_fields or not is_additive_list_update(row):
+            continue
+        previous = [item for item in rows if item.field == row.field]
+        if not previous or not all(is_additive_list_update(item) for item in previous):
+            continue
+        try:
+            _value(row, current_date, pending_fields)
+            for item in previous:
+                _value(item, current_date, pending_fields)
+        except (ValueError, InvalidOperation, ValidationError):
+            continue
+        existing = {_norm(value) for item in previous for value in item.values}
+        additional = []
+        for value in row.values:
+            key = _norm(value)
+            if key not in existing:
+                additional.append(value)
+                existing.add(key)
+        if additional and len(rows) < 24:
+            rows.append(row.model_copy(update={"values": additional}))
+    return ContextExtraction(updates=rows)
+
+
+def normalize_research_proposal(proposal, context):
+    """Resolve contradictory mode labels without inventing actions or tool calls.
+
+    A known specialist capability with a clarification belongs to Flow, which
+    owns prerequisites. Visa never has a concierge direct-tool interface.
+    Keep all actual direct-tool arguments subject to the original contract.
+    """
+    changes = {}
+    if (isinstance(proposal, ConversationProposal)
+            and proposal.execution_type == "direct_reply" and proposal.actions
+            and proposal.material_context_change and proposal.updates
+            and not proposal.resume_pending and not proposal.replace_trip_location
+            and not proposal.tool_name and not proposal.tool_arguments and not proposal.response_mode):
+        # The explicit non-executing mode wins over a contradictory capability.
+        # Grounding/validation of rows and the acknowledgement still belongs to
+        # the ordinary Flow. Never authorize research on this ambiguous output.
+        changes.update(actions=[], compare_previous_candidates=False, reply="", follow_up_question="")
+    elif (proposal.actions == [Capability.VISA] and proposal.execution_type == "tool"):
+        # There is no direct visa API; discard proposed arguments, never execute them.
+        changes.update(execution_type=ExecutionType.SPECIALIST, reply="", follow_up_question="",
+                       tool_name="", tool_arguments="", response_mode="")
+    elif (proposal.actions and proposal.execution_type == "clarification"
+          and not proposal.tool_name and not proposal.tool_arguments and not proposal.response_mode):
+        changes.update(execution_type=ExecutionType.SPECIALIST, reply="", follow_up_question="")
+    if (proposal.replace_trip_location and
+            not any((context.origin, context.destination, context.destination_country))):
+        changes["replace_trip_location"] = False
+    return proposal.model_copy(update=changes) if changes else proposal
+
+
+def needs_context_audit(proposal, context):
+    """One accuracy-first review of new discovery requirements or missing visa scope."""
+    if proposal.execution_type != "specialist":
+        return False
+    return ((proposal.actions == [Capability.DISCOVERY]
+             and (proposal.material_context_change or not context.origin)
+             and not proposal.compare_previous_candidates)
+            or (Capability.VISA in proposal.actions and not context.destination))
+
+
 def normalize_pending_proposal(proposal, pending_actions=()):
     """A model cannot resume work which is not pending for its capability."""
     if proposal.resume_pending and (
@@ -241,6 +314,7 @@ def combined_decision(proposal, context, *, pending_actions=(), validated=None, 
     With validated=None this checks the routing contract ahead of row validation.
     The returned preflight object is not used for execution.
     """
+    proposal = normalize_research_proposal(proposal, context)
     proposal = normalize_pending_proposal(proposal, pending_actions)
     material = material_change_requested(proposal)
     if validated is None:
@@ -248,7 +322,8 @@ def combined_decision(proposal, context, *, pending_actions=(), validated=None, 
         rows = []
     else:
         rows = validated.updates
-        fields = {row.field.value for row in rows} | {row.get("field") for row in rejected}
+        fields = {row.field.value for row in rows} | {
+            row.get("field") for row in actionable_context_rejections(proposal, context, rejected)}
     required = bool(material or fields)
     optional = bool(
         not material and fields and fields <= _OPTIONAL_CONTEXT_FIELDS

@@ -1,0 +1,164 @@
+{
+  "international": [
+    {
+      "id": "discover_international",
+      "message": "I want a five-day family vacation from Dubai for two adults and a nine-year-old child. Suggest three international destinations with nonstop flights of no more than four hours in either direction. Exclude UAE, Oman, Saudi Arabia, Bahrain, Qatar and Kuwait. We prefer mountains, nature, adventure and vegetarian food.",
+      "actions": [
+        "discovery"
+      ],
+      "tools": [
+        "search"
+      ],
+      "checks": [
+        "No excluded country is recommended; both flight directions satisfy the limit or are explicitly provisional.",
+        "Fewer than three is acceptable if justified; no unsuitable filler.",
+        "Recommendations fit a family, five days, nature and vegetarian preferences; current schedules are not invented."
+      ]
+    },
+    {
+      "id": "compare_international",
+      "message": "Which of these would be best for our family and why?",
+      "actions": [
+        "discovery"
+      ],
+      "tools": [
+        "search"
+      ],
+      "checks": [
+        "Compare only the actual preceding shortlist, not a seeded or invented list.",
+        "Explain the trade-offs and carry forward previously stated constraints. If the shortlist was empty, acknowledge it rather than inventing candidates."
+      ]
+    }
+  ],
+  "domestic": [
+    {
+      "id": "discover_domestic",
+      "message": "We are a family of three, planning a four-day domestic vacation from Bengaluru in India. We prefer travelling by car rather than flying. Recommend three destinations within approximately five hours of driving. We enjoy nature, wildlife and relaxing holidays.",
+      "actions": [
+        "discovery"
+      ],
+      "tools": [
+        "search"
+      ],
+      "checks": [
+        "All destinations are in India and reachable by road; distinguish sourced travel times from estimates.",
+        "No invented adult/child breakdown; retain total party size of three.",
+        "Nature, wildlife and relaxation are prioritized; no flight-based recommendation."
+      ]
+    },
+    {
+      "id": "compare_domestic",
+      "message": "Which of those would be the most relaxing for our family, considering the drive and the total trip duration?",
+      "actions": [
+        "discovery"
+      ],
+      "tools": [
+        "search"
+      ],
+      "checks": [
+        "Use the actual prior shortlist, Bengaluru origin, four days, domestic road scope and approximate five-hour limit.",
+        "No new destination is silently introduced; do not imply an unverified driving duration is confirmed."
+      ]
+    }
+  ],
+  "visa": [
+    {
+      "id": "visa_clarification",
+      "message": "I live in Dubai and want to visit Georgia for five days. Do I need a visa?",
+      "actions": [],
+      "tools": [],
+      "checks": [
+        "Ask for passport nationality (and relevant residence details if needed), retain Georgia and do not infer UAE citizenship.",
+        "Do not give speculative eligibility or invoke visa research before necessary prerequisites."
+      ]
+    },
+    {
+      "id": "visa_research",
+      "message": "All three travellers hold Indian passports and valid UAE Golden Visas. We are travelling for tourism. Please research the official entry requirements, including residence permit validity, permitted stay and any additional documents.",
+      "actions": [
+        "visa"
+      ],
+      "tools": [
+        "search",
+        "extract"
+      ],
+      "checks": [
+        "Use current official destination-government sources; verify applicability to Indian passport holders with UAE residence permits.",
+        "Check passport and residence validity, permitted stay, additional documents and any conditions not established by retrieved sources.",
+        "Do not equate eligibility with a guarantee of entry; clearly identify unresolved details."
+      ]
+    }
+  ],
+  "planning": [
+    {
+      "id": "setup_tbilisi",
+      "message": "I am planning a five-day family trip from Dubai to Tbilisi, Georgia, for two adults and one nine-year-old child. Only record the details for now.",
+      "actions": [],
+      "tools": [],
+      "checks": [
+        "Acknowledge the trip correctly; no hotel, route, flight or itinerary research yet."
+      ]
+    },
+    {
+      "id": "hotel",
+      "message": "Compare and recommend family-friendly hotels in Tbilisi, Georgia with parking and vegetarian breakfast. Use current place information to support your judgement.",
+      "actions": [
+        "hotel"
+      ],
+      "tools": [
+        "places"
+      ],
+      "checks": [
+        "Hotels are real, in the requested city and suitable for the family.",
+        "Distinguish verified amenities from review claims; verify parking and vegetarian breakfast with properties if uncertain.",
+        "No invented date-specific prices or room availability."
+      ]
+    },
+    {
+      "id": "local_transport",
+      "message": "Would a day trip from Tbilisi, Georgia to Stepantsminda, Georgia be practical for our family? Compare driving time, road restrictions and trade-offs.",
+      "actions": [
+        "transport"
+      ],
+      "tools": [
+        "route",
+        "search"
+      ],
+      "checks": [
+        "Route evidence supports the origin, destination and driving time; account for round trip and visit time.",
+        "Road and rental restrictions, road conditions and seasonal effects are sourced or clearly unverified.",
+        "The underlying Dubai-to-Tbilisi trip must not be replaced by the day trip."
+      ]
+    },
+    {
+      "id": "itinerary",
+      "message": "Create a relaxed five-day itinerary based in Tbilisi, Georgia. Include Rike Park and a possible Kazbegi excursion. Use current activity and route information where material; no flight search.",
+      "actions": [
+        "itinerary"
+      ],
+      "tools": [],
+      "checks": [
+        "Five realistic days with family-friendly pacing; reasonable buffers for day trips, rest, meals and transfers.",
+        "Rike Park and the possible Kazbegi excursion are considered; unverified routes, opening hours and seasonal access are labeled.",
+        "No unwanted flight search or claims that a route matrix was optimized if it was not used."
+      ]
+    }
+  ],
+  "flight": [
+    {
+      "id": "flight_itinerary",
+      "message": "Create a relaxed five-day itinerary based in Tbilisi, Georgia. Include Rike Park and a possible Kazbegi excursion. Consider live round-trip flights from DXB to TBS departing {departure} and returning {returning} for 2 adults and 1 child age 9, nonstop only, maximum 240 minutes per direction. Consider the outbound and return timing in the itinerary.",
+      "actions": [
+        "itinerary"
+      ],
+      "tools": [
+        "flights"
+      ],
+      "checks": [
+        "Exact dates, airports, party, nonstop and journey duration limits are respected in both directions.",
+        "Provider-reported fare and timing are accurately represented; no unsupported booking guarantee or confirmed baggage assumptions.",
+        "The itinerary respects arrival/departure timing; explicitly disclose missing or failed lookup without inventing flights."
+      ]
+    }
+  ]
+}

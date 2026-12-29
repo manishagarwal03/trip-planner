@@ -13,13 +13,33 @@ class DestinationDiscoveryTask(ResearchTask):
     maps_calls = 0
     expected_output = 'Up to the supplied candidate_limit provisional candidates, concise limitations, optional follow-up.'
     description = """
-Suggest up to candidate_limit plausible destinations for this request. Respect country
-exclusions and user constraints. Search focused queries for connectivity when a
+Search focused public sources before suggesting up to candidate_limit plausible destinations.
+Use separate focused queries for the most relevant geography and transport constraints;
+cite candidate-specific evidence, not a generic source for all options. Read the
+latest message, confirmed context and notes together. Explicit constraints in
+the message are mandatory even if a typed field was omitted. Respect domestic-
+only and road travel scope; do not substitute air travel. Do not claim specific
+driving durations without relevant route evidence. For road-based discovery
+use estimated_drive_hours and drive_evidence_ids only if a retrieved source explicitly
+supports the origin-to-candidate road journey. Leave unknown durations null. Apply
+travel_scope using origin_country; do not treat a driving limit as a flight limit.
+If compare_previous_candidates=true,
+compare ONLY prior_candidates (exact city/region and country names), and use
+rank the best provisional fit first, based on the latest comparison criteria.
+Use comparison_rationale to give the specific experiential trade-off versus the other
+choices, separate from transport information. Do not treat uncertain connectivity as verified. If the latest message asks
+to compare the existing shortlist, use prior_candidates even if the flag is
+missing. Otherwise prior_candidates are reference only; new discovery is allowed.
+Respect country exclusions and user constraints. Search focused queries for connectivity when a
 flight constraint or availability question matters. Return a brief rationale and
-indicative maximum flight segment across both directions only when supported by
-retrieved evidence; otherwise leave it null. Use duration_evidence_ids and
+indicative maximum flight duration across BOTH directions only when retrieved
+evidence directly supports the stated origin, candidate and both directions. Do
+not use distance estimates, generic route articles, one-way durations or unrelated
+airports as proof of compliance. If evidence is incomplete, leave fields null. Use duration_evidence_ids and
 nonstop_evidence_ids separately for those claims. Never guess live fares or availability. If a dated comparison is requested and confirmed airport codes, dates and party size are available, flight_search may be used (if exposed). Route lookup can verify an important land journey, but do not use it for unrelated details. If the user requests comparison, focus on their named options.
 Do NOT research hotels, road regulations, visa or full itineraries by default.
-Candidates are possibilities unless mandatory constraints have supporting evidence.
-Use suitability_rationale for each candidate. Keep experiences and feasibility_questions short. Leave findings empty and use candidates for the output.
+Explicitly exclude any known violation. Do not fill the quota with an unsuitable
+option. Separate plausible but unverified options from researched options. Never
+state that a hard constraint is met simply because a source exists.
+Use suitability_rationale for experiential fit only; place journey facts in the dedicated fields. Keep experiences and feasibility_questions short. Leave findings empty and use candidates for the output.
 """

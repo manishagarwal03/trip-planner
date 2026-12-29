@@ -29,13 +29,19 @@ _PREFERENCES = {"travel_style", "priority", "preferred_activities", "dietary_pre
                 "preferred_countries", "direct_flights_preferred"}
 _TRAVELLERS = {"adults", "children_count", "children_ages"}
 _LISTS = {"excluded_countries", "preferred_countries", "preferred_activities", "dietary_preferences",
-          "passport_nationalities", "accommodation_preferences", "mobility_preferences", "places_of_interest"}
+          "passport_nationalities", "accommodation_preferences", "mobility_preferences", "places_of_interest", "notes"}
 _BOOLEANS = {"direct_flights_only", "direct_flights_preferred"}
-_NUMBERS = {"duration_days", "adults", "children_count", "children_ages", "max_flight_hours"}
+_NUMBERS = {"duration_days", "adults", "children_count", "children_ages", "max_flight_hours", "max_drive_hours", "party_size"}
 _ALIASES = {"india": "indian", "indian": "india", "uae": "united arab emirates",
             "united arab emirates": "uae", "uk": "united kingdom", "usa": "united states",
             "family": "family", "solo": "solo", "couple": "couple"}
 _CLEAR = re.compile(r"\b(?:remove|clear|forget|drop|no longer|not anymore|no (?:budget|limit|restriction)|any (?:country|destination)|allow|include again|reset)\b", re.I)
+
+
+def is_additive_list_update(update):
+    """Use the same list-update semantics for application and audit merging."""
+    return (update.field.value in _LISTS and not update.clear
+            and not re.search(r"\b(?:only|instead|replace|not anymore|change to)\b", update.quote, re.I))
 
 
 def excluded_countries(values):
@@ -114,6 +120,41 @@ _DURATION_VALUE = re.compile(r"(" + _DURATION_NUMBER + r")\s*(" + _DURATION_UNIT
 _DURATION_EVIDENCE = re.compile(r"(?<![\w.,+-])(" + _DURATION_NUMBER + r")\s*(" + _DURATION_UNIT + r")(?!\w)", re.I)
 
 
+def _explicit_party_totals(text):
+    """Only literal group totals, not ages, durations, or adult/child counts."""
+    number = _DURATION_NUMBER
+    patterns = (
+        rf"\b(?:family|group|party)\s+of\s+({number})\b(?!\s+(?:adults?|children|kids?|sons?|daughters?))",
+        rf"\b({number})\s+(?:people|travell?ers|persons|of us)\b",
+        rf"\b(?:total(?: of)?|headcount(?: of)?)\s+({number})\b",
+    )
+    return {int(n) for pattern in patterns for match in re.finditer(pattern, text, re.I)
+            if (n := Decimal(_WORD_NUMBERS.get(match[1].lower(), match[1]))) > 0 and n == int(n)}
+
+
+def _qualified_origin_country(origin, message):
+    """Recover only an explicit 'from CITY in COUNTRY' or 'from CITY, COUNTRY'.
+    Never geocode the city or derive country from an exclusion/destination.
+    """
+    if not origin:
+        return None
+    city = origin.split(",", 1)[0].strip()
+    # A model sometimes retains the full 'City in Country' wording.
+    city = re.split(r"\s+in\s+", city, maxsplit=1, flags=re.I)[0]
+    found = set()
+    pattern = rf"(?<!\w)from\s+{re.escape(city)}\s*(?:,\s*|in\s+)([^,;.!?\n]+)"
+    for match in re.finditer(pattern, message, re.I):
+        words = match[1].split()
+        for size in range(min(6, len(words)), 0, -1):
+            country = exact_country_name(" ".join(words[:size]))
+            if country:
+                if size < len(words) and words[size].casefold() in {"or", "and", "/"}:
+                    break
+                found.add(country)
+                break
+    return next(iter(found)) if len(found) == 1 else None
+
+
 def _duration_minutes(number, unit):
     number = number.casefold()
     amount = Decimal(_WORD_NUMBERS[number] if number in _WORD_NUMBERS else number)
@@ -180,10 +221,19 @@ def _value(update, current_date, pending_fields=()):
         if field == "children_count" and values == ["1"] and re.search(
                 r"\b(?:a|an|one)\s+(?:(?:[\w-]+)[ -]year[ -]old\s+)?(?:child|kid|son|daughter)\b", quote, re.I):
             return 1
-        if field == "max_flight_hours":
+        if field in {"max_flight_hours", "max_drive_hours"}:
             if len(values) != 1:
                 raise ValueError("one flight limit required")
+            if field == "max_drive_hours" and not re.search(r"\b(?:driv\w*|road|car)\b", quote, re.I):
+                raise ValueError("road duration must be stated")
             return normalize_flight_hours(values[0], quote)
+        if field == "party_size" and field not in pending_fields:
+            if len(values) != 1:
+                raise ValueError("one total required")
+            number = _number(values[0], quote)
+            if number != int(number) or _explicit_party_totals(quote) != {int(number)}:
+                raise ValueError("explicit party total not stated")
+            return int(number)
         nums = [_number(v, quote) for v in values]
         if any(n != int(n) for n in nums):
             raise ValueError("integer required")
@@ -193,7 +243,7 @@ def _value(update, current_date, pending_fields=()):
             return [int(n) for n in nums]
         if len(nums) != 1:
             raise ValueError("one number required")
-        units = {"duration_days": r"day", "adults": r"adult", "children_count": r"child|kid|son|daughter"}
+        units = {"duration_days": r"day", "adults": r"adult", "children_count": r"child|kid|son|daughter", "party_size": r"family|group|party|people|travell?ers|persons"}
         if not re.search(units[field], quote, re.I) and field not in pending_fields:
             raise ValueError("numeric field not stated")
         return int(nums[0])
@@ -211,6 +261,15 @@ def _value(update, current_date, pending_fields=()):
     if len(values) != 1:
         raise ValueError("one value required")
     val = values[0]
+    if field == "travel_scope":
+        if val not in {"domestic", "international"} or not _mentioned(val, quote):
+            raise ValueError("scope not stated")
+        return val
+    if field == "origin_country":
+        country = exact_country_name(val)
+        if not country or not _mentioned(val, quote):
+            raise ValueError("origin country not stated")
+        return country
     if field in {"start_date", "return_date"}:
         from datetime import date
         parsed = date.fromisoformat(val)
@@ -407,8 +466,9 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
         except (ValueError, InvalidOperation, ValidationError):
             rejected.extend({"field": u.field.value, "reason": "invalid_date_change"} for u in date_updates)
     for update in sorted((u for u in proposed.updates if u.field.value not in date_fields), key=lambda u: (
-            0 if u.field == ContextField.DESTINATION else
-            2 if u.field == ContextField.DESTINATION_COUNTRY else 1)):
+            0 if u.field in {ContextField.DESTINATION, ContextField.ORIGIN} else
+            3 if u.field == ContextField.PARTY_SIZE else
+            2 if u.field in {ContextField.DESTINATION_COUNTRY, ContextField.ORIGIN_COUNTRY} else 1)):
         field = update.field.value
         try:
             if not _contains(message, update.quote):
@@ -452,7 +512,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
             # Protect confirmed trip scope independently of the selected capability.
             # Two separate model decisions are required: explicit replacement intent
             # and a grounded update from the extractor.
-            if split and field in {"origin", "destination", "destination_country"}:
+            if split and field in {"origin", "origin_country", "destination", "destination_country"}:
                 old_value = data[field]
                 same = ((normalize_country(old_value) == normalize_country(value))
                         if field == "destination_country" and old_value and value
@@ -480,7 +540,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
             from copy import deepcopy
             trial = deepcopy(data)
             path = _path(field)
-            if field in _LISTS and not update.clear and not re.search(r"\b(?:only|instead|replace|not anymore|change to)\b", update.quote, re.I):
+            if is_additive_list_update(update):
                 old_values = trial[path[0]] if len(path) == 1 else (trial[path[0]] or {}).get(field)
                 value = list(dict.fromkeys((old_values or []) + value))
             if len(path) == 1:
@@ -495,6 +555,10 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                     if group.get("children_count") is not None and len(group["children_ages"]) > group["children_count"]:
                         group["children_count"] = None
                 trial[path[0]] = group
+            if field == "origin" and value != data["origin"]:
+                trial["origin_country"] = exact_country_name(value)
+                if value and "," in value:
+                    trial["origin_country"] = exact_country_name(value.rsplit(",", 1)[1].strip())
             if field == "destination" and value != data["destination"]:
                 trial["destination_country"] = qualified_country or exact_country_name(value)
                 trial["base_city"] = None
@@ -509,7 +573,47 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
             applied.append(field)
         except (ValueError, InvalidOperation, ValidationError) as exc:
             rejected.append({"field": field, "reason": type(exc).__name__})
+    # Derive a redundant total only from independently validated composition.
+    # Do not override an explicitly stated contradictory total.
+    counts = data.get("travellers") or {}
+    adults, children = counts.get("adults"), counts.get("children_count")
+    both_new = {"adults", "children_count"} <= set(applied)
+    if adults is not None and children is not None and (
+            {"adults", "children_count", "party_size"} & set(applied)):
+        total = adults + children
+        stated_totals = _explicit_party_totals(message)
+        if (("party_size" in applied and data["party_size"] is not None
+             and data["party_size"] != total) or
+                (stated_totals and stated_totals != {total})):
+            rejected.append({"field": "party_size", "reason": "conflicting_party_size"})
+        elif "party_size" not in applied or data["party_size"] is not None:
+            if data["party_size"] != total:
+                data["party_size"] = total
+                applied.append("party_size")
+            # A redundant inferred total cannot veto a newly grounded group;
+            # never discard a separately stated total or a rejected count.
+            if both_new and not stated_totals and not any(
+                    r.get("field") in _TRAVELLERS for r in rejected):
+                rejected = [r for r in rejected if r.get("field") != "party_size"]
+
+    # The explicit qualifier can be missed by the extractor while the city is
+    # accepted. Recover it from the current message, not geographic knowledge.
+    if split and data.get("origin") and ("origin" in applied or (
+            not data.get("origin_country") and Capability.DISCOVERY in actions)):
+        country = _qualified_origin_country(data["origin"], message)
+        if country and not data.get("origin_country"):
+            data["origin_country"] = country
+            applied.append("origin_country")
+            # A failed extractor row is superseded by the literal qualifier,
+            # but never bypass a protected-location conflict.
+            rejected = [r for r in rejected if not (
+                r.get("field") == "origin_country" and r.get("reason") in
+                {"ValueError", "ungrounded_quote", "invalid_update", "invalid_quote"})]
+        elif country and normalize_country(country) != normalize_country(data["origin_country"]):
+            rejected.append({"field": "origin_country", "reason": "conflicting_origin_country"})
     ctx = TripContext.model_validate(data)
+    if split and not ctx.destination and ctx.destination_country and "destination_country" in applied:
+        ctx.destination = ctx.destination_country
     if split:
         # Do not run historical keyword-based recovery or implicit selection on
         # the new path. Only the validated extractor may propose changes.
@@ -533,7 +637,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
             reply = "I've updated the confirmed trip details."
         # Refuse execution if a requested trip replacement was not validated:
         # the old context is not a safe basis for the new request.
-        location_fields = {"origin", "destination", "destination_country"}
+        location_fields = {"origin", "origin_country", "destination", "destination_country"}
         replacement_failed = replace_trip_location and (
             not location_fields.intersection(applied) or
             any(r["field"] in location_fields for r in rejected))
@@ -699,3 +803,46 @@ def has_material_context_rejection(rejected_updates):
     soft = _OPTIONAL_CONTEXT_FIELDS | {"itinerary_pace", "places_of_interest",
         "preferred_activities", "travel_style", "priority"}
     return any(row.get("field") not in soft for row in rejected_updates)
+
+
+def actionable_context_rejections(intent, context, rejected_updates):
+    """An unsupported ancillary note isn't an independently requested change.
+
+    Only ignore an ungrounded note for specialist discovery/visa when the
+    traveller had no prior notes or the model reports no material change.
+    Keep the rejection in diagnostics. Never delete a note, bypass explicit location replacement or resume
+    failures, or use this rule to authorize a direct tool.
+    """
+    if (intent.execution_type == "specialist"
+            and intent.actions in ([Capability.DISCOVERY], [Capability.VISA])
+            and not intent.replace_trip_location and not intent.resume_pending
+            and (not context.notes or not getattr(intent, "material_context_change", True))):
+        return [row for row in rejected_updates if not (
+            row.get("field") == "notes" and row.get("reason") == "ungrounded_quote")]
+    return list(rejected_updates)
+
+
+def blocking_context_rejections(intent, context, rejected_updates, *, proposed_context=None):
+    """Evaluate only rejected fields needed to safely execute the selected work.
+
+    Never accept guessed values. For provisional discovery, previously unknown
+    passenger composition is not required. For a visa question still missing
+    passport nationality, allow valid destination context to be saved before
+    the Flow asks for nationality. No visa research is authorized on this path.
+    Every other rejected material field retains the strict gate.
+    """
+    rejected = actionable_context_rejections(intent, context, rejected_updates)
+    if (intent.execution_type == "specialist"
+            and not intent.replace_trip_location and not intent.resume_pending):
+        if intent.actions == [Capability.DISCOVERY]:
+            rejected = [row for row in rejected if not (
+                row.get("field") in _TRAVELLERS
+                and getattr(context.travellers, row["field"], None) is None)]
+        elif (intent.actions == [Capability.VISA] and proposed_context is not None
+                and proposed_context.destination and not proposed_context.passport_nationalities
+                and not context.passport_nationalities):
+            # resolve_route cannot execute visa research without nationality.
+            # Unknown residence may be resolved after asking that question.
+            rejected = [row for row in rejected if not (
+                row.get("field") == "residence_country" and not context.residence_country)]
+    return has_material_context_rejection(rejected)

@@ -4,7 +4,6 @@ from trip_planner.models.visa import VisaResearchReport
 from trip_planner.tasks.base import ResearchTask
 from trip_planner.services.visa_authority import authority_hints
 
-
 class VisaResearchTask(ResearchTask):
     name = "chat_visa"
     agent_class = VisaAgent
@@ -28,4 +27,15 @@ For supported destinations, target the reviewed authority domains below in focus
 Only evidence from the destination’s listed authority can support a status;
 for unlisted or unclear destinations, report unresolved and direct the user to the official authority.
 Do not claim a rule in limitations when it lacks evidence.
+For each entry, supply rule_quotes copied exactly from the extracted source:
+the general rule AND any exception paragraph/list identifying who is subject to
+additional conditions. Check whether the explicitly stated passport nationality
+belongs to that list before applying an exception. If the list is missing or
+truncated, report unresolved. Each conditions item must be a short exact excerpt from one of rule_quotes; do not paraphrase it. Conditions must reflect only rules applicable to
+that nationality, not conditions for other nationalities. For required_documents,
+supply document_quotes proving these documents apply to the selected eligibility
+route (visa-exempt border entry versus a visa application); visa application
+checklists are not visa-exempt entry requirements. Each required_documents item must be a short exact excerpt of document_quotes. If no clearly applicable document scope exists, leave documents empty. Keep findings and
+additional_documents empty; use entry_requirements for the scoped answer.
+Do not present a rule for a traveller whose nationality or residence is inferred.
 """ + authority_hints()
