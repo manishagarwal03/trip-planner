@@ -19,6 +19,12 @@ from trip_planner.services.conversation import report_findings
 
 MAX_INPUT_CHARS = 24000
 MAX_OUTPUT_CHARS = 14000
+SYNTHESIS_MAX_TOKENS = 6144
+
+
+def synthesis_token_budget(configured: int | None) -> int:
+    """Bound output (including reasoning) without overriding a smaller caller cap."""
+    return min(configured or SYNTHESIS_MAX_TOKENS, SYNTHESIS_MAX_TOKENS)
 _CITATIONS = re.compile(r"\[(\d+)\]")
 # Ignore enumerated-list bullets when checking numbers, not amounts/times.
 _LIST_BULLETS = re.compile(r"(?m)^\s*\d+[.)]\s+")
@@ -40,6 +46,8 @@ For hotel recommendations, prioritize the requested location and amenities,
 including relevant confirmed preferences. Do not describe a couple as a
 romantic trip unless the user says so. Do not enumerate unrelated unknown
 amenities. Preserve protected relevant amenity statuses and hotel restrictions.
+Keep each amenity status attached to the correct hotel; never generalize
+unknown or negative statuses into a positive claim.
 Distinguish breakfast available from breakfast included in the room rate.
 If inclusion is unknown, tell the traveller to confirm it before booking.
 Avoid a generic checklist; keep the useful difference between the options.
@@ -49,8 +57,11 @@ Preserve required_labels in order, including all planned days and all requested
 options. Do not introduce alternatives, change routes, add new facts, numbers,
 prices, dates, amenities, laws or conditions. Preserve uncertainty and negatives:
 estimated is not confirmed; not verified is not available; preliminary legal
-advice is not guaranteed entry. Preserve every material limitation, even if not in required_text. Copy required_text exactly: these are protected material
-conditions and qualifications. Rephrase the surrounding text naturally.
+advice is not guaranteed entry. Preserve every material limitation, even if
+not in required_text. Copy every required_text entry verbatim in the answer,
+next to the relevant item, or in a compact qualifications paragraph. Do not
+paraphrase or omit these entries to meet the word target. Rephrase only the
+surrounding text naturally.
 No inline citations, evidence IDs, URLs, Sources heading or bibliography.
 The application retains supporting research separately.
 Ask one natural next question only if useful, or none if the answer is complete.
@@ -67,8 +78,10 @@ Examples of presentation only (never copy facts into an unrelated answer):
   exemption if the stated conditions are met. Confirm before travel."
 - Revision: "I'd keep the two places you asked for but reduce hotel changes
   and remove optional stops. Here's a more relaxed plan."
-Return one valid JSON object with string answer and optional string
-follow_up_question. No outside commentary. Escape quotes and newlines as JSON.
+Produce the answer directly; do not spend time on an elaborate analysis.
+Return exactly one valid JSON object with string answer and optional string
+follow_up_question. No code fences or outside commentary. Escape quotes and
+newlines as JSON and close the object.
 """
 
 def strip_citations(text):

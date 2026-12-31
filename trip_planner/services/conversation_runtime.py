@@ -5,7 +5,7 @@ from crewai import Crew, Process
 from pydantic import ValidationError
 
 from trip_planner.llm import LLMOverrides, create_llm
-from trip_planner.services.response_synthesis import synthesize_once
+from trip_planner.services.response_synthesis import synthesize_once, synthesis_token_budget
 from trip_planner.models.conversation import Capability, IntentDecision, ContextExtraction, CombinedTurnDecision, ConversationProposal
 from trip_planner.services.research import ResearchSession
 from trip_planner.services.research_contract import required_research, evaluate, retryable, TOOL_NAMES
@@ -305,7 +305,7 @@ class ConversationRuntime:
         """
         overrides = self.overrides.model_copy(update={
             "temperature": 0.2,
-            "max_tokens": min(self.overrides.max_tokens or 3072, 3072),
+            "max_tokens": synthesis_token_budget(self.overrides.max_tokens),
             "timeout": min(self.overrides.timeout or 30, 30),
         })
         return synthesize_once(request, lambda: create_llm(overrides=overrides))

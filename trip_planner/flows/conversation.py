@@ -22,7 +22,7 @@ from trip_planner.services.conversation_policy import (prepare_decision,
 from trip_planner.services.conversation_presentation import (
     candidate_summaries, SourceFootnotes, compact_discovery, compact_report,
     retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question, record_only_request,
-    missing_itinerary_places, protect_itinerary_budget,
+    missing_itinerary_places, protect_itinerary_budget, retained_hotel_transport_fallback,
 )
 from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
@@ -319,10 +319,10 @@ class ConversationFlow(Flow[TurnState]):
 
     def _present_research(self, draft, footnotes, *, labels=(), protected=(),
                           question=None, fallback_question=None, forbidden=(),
-                          eligible=True, skip_reason="restricted_or_incomplete"):
+                          eligible=True, skip_reason="restricted_or_incomplete", fallback_draft=None):
         """One optional LLM call over only the validated web-generated draft."""
         state = self.state.conversation
-        answer = draft
+        answer = fallback_draft if fallback_draft is not None else draft
         final_question = question or fallback_question
         synthesize = getattr(self._runtime, "synthesize", None)
         # Fail closed if a live lookup was attempted, even if it failed or the
@@ -390,6 +390,7 @@ class ConversationFlow(Flow[TurnState]):
                 self.state.routing["execution_type"] = "clarification"
             if reused:
                 labels, protected, forbidden = [], [], []
+                fallback_draft = None
                 if self._proposal.retained_view == "recommend_one":
                     labels = [self._proposal.selected_candidate]
                     protected = ["This is a preference-based recommendation, not a confirmed match to every constraint. Availability and total cost still need checking."]
@@ -404,13 +405,18 @@ class ConversationFlow(Flow[TurnState]):
                               if f"{c.city_or_region}, {c.country}" in reply]
                     protected = ["These are provisional options; exact availability and total trip cost are not confirmed."]
                 elif self._proposal.retained_view == "recap":
-                    labels, protected = report_anchors(state.reports[self.state.actions[0].value])
+                    retained_report = state.reports[self.state.actions[0].value]
+                    labels, protected = report_anchors(retained_report)
                     protected.append("Here is the earlier research, not a fresh lookup.")
+                    if self.state.actions[0] == Capability.HOTEL:
+                        fallback_draft = retained_hotel_transport_fallback(
+                            retained_report, state.context, self.state.message)
                 # Keep specific unresolved journey facts; do not let synthesis
                 # convert a provisional recommendation to confirmed feasibility.
                 protected += re.findall(r"Still to verify: [^\n]+?\.(?= |\n|$)", reply)
                 self.state.reply = self._present_research(reply, footnotes, labels=labels,
-                                                          protected=protected, forbidden=forbidden)
+                                                          protected=protected, forbidden=forbidden,
+                                                          fallback_draft=fallback_draft)
             else:
                 self.state.reply = reply
             return

@@ -253,6 +253,54 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
     return "\n\n".join(lines)
 
 
+def retained_hotel_transport_fallback(report, context, message):
+    """Focused local rendering, only for an explicit transit comparison.
+
+    It is not a ranker and does not change the retained report, route decision,
+    source set or synthesis payload. All recorded hotel limitations remain.
+    """
+    transit = re.compile(
+        r"\b(?:public transport(?:ation)?|transit|metro|subway|tram|rail|train|bus|station)s?\b",
+        re.I)
+    compare = re.compile(r"\b(?:which|compare|comparison|best|most convenient|closest|nearest)\b", re.I)
+    other = re.compile(r"\b(?:price|cost|budget|cheapest|breakfast|parking|pool|room|availability|airport transfer)s?\b", re.I)
+    if (not isinstance(report, HotelResearchReport) or not report.hotels
+            or not transit.search(message) or not compare.search(message)
+            or other.search(message)):
+        return None
+    lines = ["Here is the earlier research, not a fresh lookup.",
+             "For public transport, these are the recorded location and access details. "
+             "I cannot establish a verified ranking from these notes alone."]
+    selected = hotel_status_fields(context, message)
+    for hotel in report.hotels:
+        # Retain the full rationale, including any negative qualifications.
+        details = [hotel.rationale]
+        transport_amenities = [a for a in hotel.amenities if transit.search(a)]
+        details.extend(transport_amenities)
+        # Retain restrictions recorded as amenities, not just in limitations.
+        details.extend(a for a in hotel.amenities if re.search(
+            r"\b(?:no|not|only|limited|unavailable|unverified|restricted|requires?|extra|fee|charge|subject to)\b",
+            a, re.I))
+        if not transit.search(" ".join([hotel.location, hotel.rationale, *transport_amenities, *hotel.limitations])):
+            details.append("No specific public-transport access was recorded.")
+        facts = " · ".join(
+            f"{label}: {'indicated' if value is True else 'not indicated' if value is False else 'not verified'}"
+            for label, value in (("Family-friendly", hotel.family_friendly),
+                                 ("Parking", hotel.parking_available),
+                                 ("Vegetarian breakfast", hotel.vegetarian_breakfast))
+            if label in selected)
+        if facts:
+            details.append(facts + ".")
+        details.extend(hotel.limitations)
+        lines.append(f"**{hotel.name}** — {hotel.location}\n" + " ".join(dict.fromkeys(details)))
+    if context is not None and re.search(r"\bbreakfast\b", " ".join(context.accommodation_preferences), re.I):
+        lines.append("Check whether breakfast is included in your room rate.")
+    lines.append("Confirm amenities and room availability for your dates before booking.")
+    if report.limitations:
+        lines.append(_limits(report.limitations))
+    return "\n\n".join(lines)
+
+
 def missing_itinerary_places(report, places, *, require_days=False):
     """Require named requested places in actual day content, not in caveats."""
     if not isinstance(report, ItineraryReport):

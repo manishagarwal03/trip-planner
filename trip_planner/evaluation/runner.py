@@ -36,6 +36,10 @@ def safe_metrics(metrics):
             if type(m.get(key)) is bool:
                 item[key] = m[key]
         for key, allowed in (("synthesis_status", {"applied","fallback","skipped"}),
+                             ("synthesis_reason", {"input_too_long","draft_contains_link","provider_error",
+                                 "invalid_response","invalid_json","invalid_schema","invalid_presentation","citation_mismatch",
+                                 "new_numeric_claim","missing_or_reordered_label","missing_qualification",
+                                 "unexpected_alternative","restricted_or_incomplete"}),
                              ("research_contract_status", {"complete","incomplete"}),
                              ("status", {"ok","empty","partial","error","failed","denied","unavailable","invalid_arguments"})):
             if m.get(key) in allowed:
