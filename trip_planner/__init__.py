@@ -1,3 +1,6 @@
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
-__version__ = version("trip-planner")
+try:
+    __version__ = version("trip-planner")
+except PackageNotFoundError:
+    __version__ = "0.1.0"  # Source checkout or serverless bundle.

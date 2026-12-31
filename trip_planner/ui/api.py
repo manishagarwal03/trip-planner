@@ -21,6 +21,26 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=6000)
 
 
+def conversation_snapshot(chat, models=None):
+    ctx = chat.state.context
+    # Confirmed user/trip facts only. Never serialize history, reports,
+    # evidence, provider payloads or the internal ConversationState.
+    return {
+        "context": ctx.model_dump(mode="json", include={
+            "origin", "origin_country", "destination", "destination_country",
+            "duration_days", "start_date", "return_date", "travel_window", "party_size",
+            "travellers", "travel_scope", "max_drive_hours", "base_city",
+            "constraints", "preferences", "passport_nationalities", "residence_country",
+            "residence_status", "places_of_interest", "mobility_preferences",
+            "accommodation_preferences"
+        }, exclude_none=True),
+        "pending": [{"action": p.action.value, "field": p.required_field}
+                    for p in chat.state.pending_actions],
+        "budget": chat.direct_lookups.metrics(),
+        "models": models or {},
+    }
+
+
 def create_app(chat, *, port=8765, models=None, recorder=None):
     """Reuse exactly one existing TripConversation and its shared lookup budget.
 
@@ -57,23 +77,7 @@ def create_app(chat, *, port=8765, models=None, recorder=None):
         return response
 
     def snapshot():
-        ctx = chat.state.context
-        # Confirmed user/trip facts only. Never serialize history, reports,
-        # evidence, provider payloads or the internal ConversationState.
-        return {
-            "context": ctx.model_dump(mode="json", include={
-                "origin", "origin_country", "destination", "destination_country",
-                "duration_days", "start_date", "return_date", "travel_window", "party_size",
-                "travellers", "travel_scope", "max_drive_hours", "base_city",
-                "constraints", "preferences", "passport_nationalities", "residence_country",
-                "residence_status", "places_of_interest", "mobility_preferences",
-                "accommodation_preferences"
-            }, exclude_none=True),
-            "pending": [{"action": p.action.value, "field": p.required_field}
-                        for p in chat.state.pending_actions],
-            "budget": chat.direct_lookups.metrics(),
-            "models": models or {},
-        }
+        return conversation_snapshot(chat, models)
 
     def take_lock():
         if not lock.acquire(blocking=False):

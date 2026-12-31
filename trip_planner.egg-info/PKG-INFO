@@ -8,10 +8,11 @@ Requires-Dist: crewai[google-genai,openai]==1.15.54
 Requires-Dist: pydantic==2.14.4
 Requires-Dist: pydantic-settings<3.0,>=2.0
 Requires-Dist: python-dotenv<2.0,>=1.0
+Requires-Dist: fastapi<1,>=0.115
+Requires-Dist: cryptography==51.0.1
 Provides-Extra: dev
 Requires-Dist: pytest<10.0,>=8.0; extra == "dev"
 Provides-Extra: ui
-Requires-Dist: fastapi<1,>=0.115; extra == "ui"
 Requires-Dist: uvicorn<1,>=0.30; extra == "ui"
 
 # Trip Planner
@@ -56,3 +57,6 @@ Install dependencies:
 - Phase 8: Reliability and evaluation
 - Phase 9: Human-in-the-loop
 - Phase 10: Production readiness
+
+## Suggested Repository Topics
+agentic-ai crewai multi-agent travel-planner generative-ai llm python fastapi llm-as-a-judge openai gemini
