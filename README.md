@@ -40,3 +40,6 @@ Install dependencies:
 - Phase 8: Reliability and evaluation
 - Phase 9: Human-in-the-loop
 - Phase 10: Production readiness
+
+## Suggested Repository Topics
+agentic-ai crewai multi-agent travel-planner generative-ai llm python fastapi llm-as-a-judge openai gemini
