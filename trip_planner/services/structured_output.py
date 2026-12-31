@@ -4,7 +4,7 @@ import re
 
 from pydantic import ValidationError
 from trip_planner.models.conversation import ContextField, ContextUpdate, ContextExtraction, ExecutionType, IntentProposal, ContextUpdateProposal, ConversationProposal, CombinedTurnDecision, Capability
-from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS, actionable_context_rejections, _value, is_additive_list_update, explicit_same_month_range, _UNCERTAIN, _WORD_NUMBERS
+from trip_planner.services.conversation_policy import _contains, _mentioned, _norm, _path, _OPTIONAL_CONTEXT_FIELDS, actionable_context_rejections, _value, is_additive_list_update, explicit_same_month_range, explicit_trip_date_range, _UNCERTAIN, _WORD_NUMBERS
 from trip_planner.services.country_names import exact_country_name
 
 
@@ -172,6 +172,13 @@ def explicit_setup_rows(proposal, message, context=None):
         add("total_budget", [(m[2] or m[3]).replace(",", ""), (m[1] or m[4]).upper()], m)
     family = re.search(r"\bfamily (?:vacation|trip|holiday)\b", message, re.I)
     add("travel_style", ["family"], family)
+    solo = re.search(r"\bI (?:am|will be) travel(?:l)?ing solo\b", message, re.I)
+    if solo and not family and not re.search(r"\b(?:with (?:my|our|a)|together|accompanied)\b", message, re.I):
+        add("travel_style", ["solo"], solo)
+        # Solo is an explicit headcount, not evidence of age or adult status.
+        if (not re.search(r"\b(?:adults?|child|children|kids?|ages?|baby|infant|friends?|people|persons?|family|group)\b", message, re.I)
+                and (context is None or (context.party_size in (None, 1) and context.travellers is None))):
+            add("party_size", ["1"], solo)
     group = re.search(r"\bwe are (\d+|one|two|three|four|five|six) adults? and (a|an|one) "
                       r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)"
                       r"[ -]year[ -]old child\b(?=\s*[.!?]|$)", message, re.I)
@@ -182,12 +189,33 @@ def explicit_setup_rows(proposal, message, context=None):
         add("children_count", ["1"], group)
         add("children_ages", [str(age)], group)
     add("dietary_preferences", ["vegetarian"], re.search(r"\bwe are vegetarian\b", message, re.I))
-    permit = re.search(r"\b(?:UAE|United Arab Emirates) Golden Visas?\b", message, re.I)
-    if permit and re.search(r"\b(?:(?:we|I) (?:all )?(?:hold|have)(?: [^.!?]{1,80} and)?|we are [^.!?]{1,60} passport holders with)\s*$",
-                            message[:permit.start()], re.I):
+    # The hold/have clause can qualify the permit as valid. Bound the
+    # match to the affirmative current-turn declaration, not a question
+    # about somebody else's document or a hypothetical permit.
+    permits = list(re.finditer(r"\b(?:UAE|United Arab Emirates) Golden Visas?\b", message, re.I))
+    permit = permits[0] if len(permits) == 1 else None
+    if permit and re.search(
+            r"\b(?:(?:we|I) (?:all )?(?:hold|have)(?: [^.!?]{1,80} and)?|"
+            r"we are [^.!?]{1,60} passport holders with)\s*(?:valid\s+)?$",
+            message[:permit.start()], re.I):
+        existing = [r for r in proposal.updates if r.field == "residence_country"]
         existing_fields = {r.field for r in proposal.updates}
-        if "residence_country" not in existing_fields and (not context or not context.residence_country or exact_country_name(context.residence_country) == "United Arab Emirates"):
-            add("residence_country", ["United Arab Emirates"], permit)
+        canonical = "United Arab Emirates"
+        # A passport-only quote establishes citizenship, not residence.
+        # Repair this specific misattribution only when the message also
+        # affirmatively identifies the permit issuer. Preserve a different
+        # explicitly stated residence or clear; don't override other rows.
+        def passport_only(row):
+            return (_contains(message, row.quote)
+                    and bool(re.search(r"\bpassports?\b", row.quote, re.I))
+                    and not re.search(r"\b(?:live|living|resid\w*|based|visa|permit|card)\b",
+                                      row.quote, re.I))
+        repairable = all(not r.clear and len(r.values) == 1
+                         and (exact_country_name(r.values[0]) == canonical or passport_only(r))
+                         for r in existing)
+        prior = exact_country_name(context.residence_country) if context else None
+        if repairable and prior in {None, canonical}:
+            add("residence_country", [canonical], permit)
         if "residence_status" not in existing_fields:
             add("residence_status", [re.sub(r"Visas$", "Visa", permit[0], flags=re.I)], permit)
     if proposal.actions == [Capability.ITINERARY]:
@@ -203,18 +231,50 @@ def explicit_setup_rows(proposal, message, context=None):
         pace = re.search(r"\b(?:more relaxing|more leisurely|less hectic|slower pace"
                          + ("|relaxed" if context and context.destination else "") + r")\b", message, re.I)
         add("itinerary_pace", ["relaxed"], pace)
-    date_range = explicit_same_month_range(message)
-    if date_range and re.search(r"\b(?:travel|trip|vacation|holiday|depart|itinerary)\b", message, re.I):
-        start, end, quote = date_range
-        rows.extend(ContextUpdateProposal(field=field, values=[value.isoformat()], quote=quote)
-                    for field, value in (("start_date", start), ("return_date", end)))
     return rows
+
+
+def explicit_trip_date_rows(message):
+    span = explicit_trip_date_range(message)
+    if not span:
+        return []
+    start, end, quote = span
+    return [ContextUpdateProposal(field=field, values=[value], quote=quote)
+            for field, value in (("start_date", start.isoformat()),
+                                 ("return_date", end.isoformat()),
+                                 ("duration_days", str((end-start).days+1)))]
+
+
+def couple_hotel_rows(proposal, message, context):
+    """A couple supplies a party total, not individual ages or adult counts."""
+    if (proposal.actions != [Capability.HOTEL] or _UNCERTAIN.search(message)
+            or re.search(r"\b(?:adults?|child|children|kids?|ages?|without|no|bab(?:y|ies)|infants?|friends?|guests?|people|persons?|family|group|travell?ers?)\b", message, re.I)
+            or (context is not None and (context.party_size not in (None, 2)
+                or context.travellers is not None))):
+        return []
+    match = re.search(r"\bfor a couple(?=\s*(?:[,.;!?]|$))", message, re.I)
+    if not match:
+        return []
+    return [ContextUpdateProposal(field="party_size", values=["2"], quote=match[0])]
 
 
 def validate_context_rows(proposal, message, *, context=None, unchanged=None):
     accepted, rejected = [], []
     if isinstance(proposal, ConversationProposal):
-        literal_rows = explicit_flight_rows(proposal, message) + explicit_setup_rows(proposal, message, context)
+        couple = couple_hotel_rows(proposal, message, context)
+        literal_rows = (explicit_flight_rows(proposal, message)
+                        + explicit_setup_rows(proposal, message, context)
+                        + explicit_trip_date_rows(message) + couple)
+        solo_total = any(r.field == "party_size" and r.values == ["1"] and
+                            re.fullmatch(r"I (?:am|will be) travel(?:l)?ing solo", r.quote, re.I)
+                            for r in literal_rows)
+        if couple or solo_total:
+            # Drop only guessed individual counts when a literal total is
+            # unambiguous and no explicit adult/child/age facts are supplied.
+            proposal = proposal.model_copy(update={"updates": [
+                r for r in proposal.updates if not (
+                    r.field in {"adults", "children_count", "children_ages"}
+                    and not r.clear)]})
         literal_rows = [r for r in literal_rows if r.field != "dietary_preferences"
                         or not any(u.field == r.field for u in proposal.updates)]
         if literal_rows:
@@ -296,6 +356,29 @@ def merge_additive_review_rows(initial, reviewed, accepted_fields, current_date,
 
 def normalize_retained_proposal(proposal, task_input):
     """Repair a model-selected display intent, never authorize fresh research."""
+    # An explicit no-new-research boundary wins over a contradictory
+    # model route. This is a narrow user instruction, not a general intent parser.
+    if (re.search(r"\bonly compare (?:the )?hotels (?:already|previously) listed\b",
+                  task_input.message, re.I)
+            and not re.search(r"\b(?:not only|do not only|instead of only)\b", task_input.message, re.I)):
+        if ("hotel" not in task_input.available_reports or task_input.pending_actions
+                or re.search(r"\b(?:change|switch|replace|update|different dates)\b", task_input.message, re.I)):
+            return proposal.model_copy(update={
+                "actions": [], "retained_view": "", "execution_type": ExecutionType.DIRECT_REPLY,
+                "intent_quote": "", "updates": [], "material_context_change": False,
+                "replace_trip_location": False, "resume_pending": False,
+                "compare_previous_candidates": False, "selected_candidate": "",
+                "tool_name": "", "tool_arguments": "", "response_mode": "",
+                "reply": "I don't have compatible earlier hotel results to compare without a new lookup.",
+                "follow_up_question": ""})
+        return proposal.model_copy(update={
+            "actions": [Capability.HOTEL], "retained_view": "recap",
+            "execution_type": ExecutionType.SPECIALIST,
+            "intent_quote": task_input.message, "updates": [],
+            "material_context_change": False, "replace_trip_location": False,
+            "resume_pending": False, "compare_previous_candidates": False,
+            "selected_candidate": "", "tool_name": "", "tool_arguments": "",
+            "response_mode": "", "reply": "", "follow_up_question": ""})
     if (not proposal.retained_view or proposal.updates or proposal.material_context_change
             or proposal.replace_trip_location or proposal.resume_pending or task_input.pending_actions
             or proposal.tool_name or proposal.tool_arguments or proposal.response_mode

@@ -172,7 +172,32 @@ def scoped_transport_report(report, message):
     })
 
 
-def compact_report(action, report, footnotes, *, flight_only=False):
+def hotel_status_fields(ctx, message):
+    """Display only amenity status fields relevant to this request.
+
+    The typed hotel report remains unchanged. Positive or negative factual
+    limitations in rationale/amenities/limitations are not removed.
+    """
+    if ctx is None:
+        return {"Family-friendly", "Parking", "Vegetarian breakfast"}
+    interests = " ".join([message, *ctx.accommodation_preferences]).casefold()
+    fields = set()
+    if (ctx.preferences.travel_style == "family"
+            or (ctx.travellers and (ctx.travellers.children_count or ctx.travellers.children_ages))
+            or re.search(r"\b(?:famil(?:y|ies)|children|child|kids?)\b", interests)):
+        fields.add("Family-friendly")
+    if (re.search(r"\b(?:parking|park a car|rental car|self.driv\w*|car rental)\b", interests)
+            or any(re.search(r"\b(?:parking|rental car|self.driv\w*|car rental)\b", p, re.I)
+                   for p in ctx.mobility_preferences)):
+        fields.add("Parking")
+    if (re.search(r"\b(?:vegetarian|vegan|plant.based)\b", interests)
+            or any(re.search(r"\b(?:vegetarian|vegan|plant.based)\b", p, re.I)
+                   for p in ctx.preferences.dietary_preferences)):
+        fields.add("Vegetarian breakfast")
+    return fields
+
+
+def compact_report(action, report, footnotes, *, flight_only=False, context=None, message=""):
     """Render task-specific data; no extra summarizer or evidence revalidation."""
     titles = {"transport": "Getting around", "hotel": "Where to stay",
               "visa": "Visa and entry", "itinerary": "Suggested itinerary"}
@@ -181,9 +206,13 @@ def compact_report(action, report, footnotes, *, flight_only=False):
         for h in report.hotels:
             def status(v):
                 return "indicated" if v is True else "not indicated" if v is False else "not verified"
-            facts = (f"Family-friendly: {status(h.family_friendly)} · Parking: {status(h.parking_available)}"
-                     f" · Vegetarian breakfast: {status(h.vegetarian_breakfast)}.")
-            details = [h.rationale, facts]
+            selected = hotel_status_fields(context, message)
+            facts = " · ".join(f"{label}: {status(value)}" for label, value in (
+                ("Family-friendly", h.family_friendly), ("Parking", h.parking_available),
+                ("Vegetarian breakfast", h.vegetarian_breakfast)) if label in selected)
+            details = [h.rationale]
+            if facts:
+                details.append(facts + ".")
             if h.amenities:
                 details.append("Other relevant amenities: " + "; ".join(h.amenities) + ".")
             if h.estimated_nightly_price is not None and h.price_basis:
@@ -191,6 +220,9 @@ def compact_report(action, report, footnotes, *, flight_only=False):
             if h.limitations:
                 details.append(" ".join(h.limitations))
             lines.append(f"**{h.name}** — {h.location}\n" + "\n".join(details) + footnotes.cite(h.evidence_ids + h.price_evidence_ids))
+        if context is not None and re.search(r"\bbreakfast\b", " ".join(
+                [message, *context.accommodation_preferences]), re.I):
+            lines.append("Check whether breakfast is included in your room rate.")
         lines.append("Confirm amenities and room availability for your dates before booking.")
     elif isinstance(report, ItineraryReport) and report.days:
         lines.append("Provisional plan; confirm opening hours and travel conditions. Without confirmed flight times, keep arrival and departure activities flexible.")
@@ -243,7 +275,7 @@ def protect_itinerary_budget(report, context):
     return report.model_copy(update={"limitations": list(dict.fromkeys([*report.limitations, note]))})
 
 
-def retained_response(proposal, state, prior_context, routing, footnotes):
+def retained_response(proposal, state, prior_context, routing, footnotes, *, message=""):
     """Return (reply, reused) or None for the ordinary research path.
 
     The model chooses the outcome; policy checks the exact retained objects.
@@ -287,23 +319,81 @@ def retained_response(proposal, state, prior_context, routing, footnotes):
         report = state.reports.get(action.value)
         if report is not None and report.report_type == action.value:
             return ("Here is the earlier research, not a fresh lookup.\n\n"
-                    + compact_report(action, report, footnotes), True)
+                    + compact_report(action, report, footnotes, context=state.context, message=message), True)
     return ("I don't have compatible retained research for that request. Would you like a fresh lookup?", False)
 
 
-def setup_acknowledgement(ctx, fields):
-    """One next question from missing validated facts; no new research intent."""
+def record_only_request(message):
+    """A narrow explicit presentation boundary, not an action router."""
+    return bool(re.search(
+        r"\b(?:just|only)\s+(?:record|save|update|note|confirm|change)\b"
+        r"|\brecord this trip\b|\bkeep everything else unchanged\b"
+        r"|\b(?:do not|don't)\s+(?:plan(?: again)?|replan|research|ask(?: any)?(?: follow.up)? questions)\b",
+        message, re.I))
+
+
+def _date_text(value):
+    return f"{value.day} {value.strftime('%B %Y')}"
+
+
+def _date_span(start, end):
+    if start.year == end.year and start.month == end.month:
+        return _date_text(start) if start == end else f"{start.day}–{_date_text(end)}"
+    return f"{_date_text(start)} to {_date_text(end)}"
+
+
+def setup_acknowledgement(ctx, fields, *, prior=None, message=""):
+    """Confirm validated facts and ask at most one useful setup question.
+
+    An acknowledgement must not claim unverified updates or invent counts.
+    Corrections and requests to record only never volunteer another question.
+    """
+    fields = set(fields)
     parts = []
+    previously_set = False
+    if prior is not None:
+        previously_set = any(field in fields and getattr(prior, field, None) is not None
+                             and getattr(prior, field, None) != getattr(ctx, field, None)
+                             for field in ("origin", "destination", "destination_country",
+                                           "start_date", "return_date", "duration_days", "travel_window"))
+    if {"start_date", "return_date"} & fields:
+        if ctx.start_date and ctx.return_date:
+            parts.append(f"trip dates: {_date_span(ctx.start_date, ctx.return_date)}")
+        else:
+            if "start_date" in fields and ctx.start_date:
+                parts.append(f"departure: {_date_text(ctx.start_date)}")
+            if "return_date" in fields and ctx.return_date:
+                parts.append(f"return: {_date_text(ctx.return_date)}")
+        if ctx.duration_days and "duration_days" not in fields and ctx.start_date and ctx.return_date:
+            if (ctx.return_date - ctx.start_date).days + 1 == ctx.duration_days:
+                parts.append(f"{ctx.duration_days}-day trip")
+    if "travel_window" in fields and ctx.travel_window:
+        parts.append(f"travel window: {ctx.travel_window}")
     if "origin" in fields and ctx.origin:
         parts.append(f"departing from {ctx.origin}")
     if "duration_days" in fields and ctx.duration_days:
         parts.append(f"{ctx.duration_days}-day trip")
-    if {"destination", "destination_country"} & set(fields) and ctx.destination:
-        parts.append(f"destination: {ctx.destination}")
+    if {"destination", "destination_country"} & fields and ctx.destination:
+        destination = ctx.destination
+        if ctx.destination_country and normalize_text(ctx.destination_country) not in normalize_text(destination):
+            destination += f", {ctx.destination_country}"
+        if prior and prior.destination and prior.destination != ctx.destination:
+            parts.append(f"destination changed from {prior.destination} to {destination}")
+        else:
+            parts.append(f"destination: {destination}")
+    if "travel_style" in fields and ctx.preferences.travel_style:
+        parts.append(f"{ctx.preferences.travel_style} travel")
     if {"adults", "children_count", "children_ages", "party_size"} & set(fields) and ctx.travellers:
         t = ctx.travellers
         if t.adults is not None and t.children_count is not None:
             parts.append(f"{t.adults} adult{'s' if t.adults != 1 else ''} and {t.children_count} {'child' if t.children_count == 1 else 'children'}")
+        elif "adults" in fields and t.adults is not None:
+            parts.append(f"{t.adults} adult{'s' if t.adults != 1 else ''}")
+        elif "children_count" in fields and t.children_count is not None:
+            parts.append(f"{t.children_count} {'child' if t.children_count == 1 else 'children'}")
+    if "party_size" in fields and ctx.party_size is not None and not (
+            ctx.travellers and ctx.travellers.adults is not None and ctx.travellers.children_count is not None):
+        parts.append(f"{ctx.party_size} traveller{'s' if ctx.party_size != 1 else ''}")
     if "total_budget" in fields and ctx.constraints.total_budget:
         b = ctx.constraints.total_budget
         parts.append(f"total budget {b.currency} {b.amount:,}")
@@ -312,11 +402,14 @@ def setup_acknowledgement(ctx, fields):
     if "dietary_preferences" in fields and ctx.preferences.dietary_preferences:
         parts.append("diet: " + ", ".join(ctx.preferences.dietary_preferences))
     reply = "Got it — " + "; ".join(parts) + "." if parts else "I've updated the confirmed trip details."
+    if record_only_request(message) or previously_set:
+        return reply, None
     if not ctx.origin:
         question = "Where will you be travelling from?"
     elif not ctx.duration_days:
         question = "How many days are you planning to travel?"
-    elif ctx.travellers is None and ctx.party_size is None:
+    elif (ctx.travellers is None and ctx.party_size is None
+          and ctx.preferences.travel_style not in {"solo", "couple"}):
         question = "Who will be travelling with you?"
     elif ctx.constraints.total_budget is None and not ctx.destination:
         question = "What is your approximate total trip budget?"

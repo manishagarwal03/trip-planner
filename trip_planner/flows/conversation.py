@@ -21,7 +21,7 @@ from trip_planner.services.conversation_policy import (prepare_decision,
     partial_context_on_block, context_clarification, can_plan_provisionally)
 from trip_planner.services.conversation_presentation import (
     candidate_summaries, SourceFootnotes, compact_discovery, compact_report,
-    retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question,
+    retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question, record_only_request,
     missing_itinerary_places, protect_itinerary_budget,
 )
 from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations
@@ -199,28 +199,29 @@ class ConversationFlow(Flow[TurnState]):
                 if self.state.routing.get("applied_fields"):
                     # The acknowledgement reflects only validated changes, not
                     # the Concierge's provisional suggestions.
-                    self.state.decision.reply = "I've updated the confirmed trip details."
+                    reply, question = setup_acknowledgement(
+                        self.state.decision.context, applied, prior=self._prior_context,
+                        message=self.state.message)
+                    self.state.decision.reply = reply
                     if self.state.routing.get("rejected_updates"):
                         self.state.decision.reply += " " + context_clarification(rejected)
                         self.state.decision.follow_up_question = None
                     elif combined and not state.pending_actions:
-                        reply, question = setup_acknowledgement(self.state.decision.context, applied)
-                        self.state.decision.reply = reply
-                        # The Concierge already saw the conversational context.
-                        # Keep its relevant question if it produced one; use the
-                        # missing-fact fallback only when it gave no usable question.
-                        proposed_question = (intent.follow_up_question or "").strip()
+                        # The next question must follow validated state rather
+                        # than a provisional pre-validation Concierge question.
+                        # The LLM still owns intent and open conversation.
                         self.state.decision.follow_up_question = (
-                            proposed_question if proposed_question.endswith("?")
-                            and proposed_question.count("?") == 1
-                            and len(proposed_question) <= 240 and "\n" not in proposed_question
-                            and not any(proposed_question.casefold() in m.text.casefold() for m in state.history[-4:] if m.role == "assistant")
-                            else question)
+                            question if question and not any(question.casefold() in m.text.casefold()
+                                for m in state.history[-4:] if m.role == "assistant") else None)
+                    elif record_only_request(self.state.message):
+                        self.state.decision.follow_up_question = None
                 elif rejected:
                     self.state.decision.reply = context_clarification(rejected)
                     self.state.decision.follow_up_question = None
-                elif not self.state.routing.get("rejected_updates") and not self.state.decision.follow_up_question:
+                elif not self.state.routing.get("rejected_updates") and (
+                        record_only_request(self.state.message) or not self.state.decision.follow_up_question):
                     self.state.decision.reply = "No new trip details were confirmed."
+                    self.state.decision.follow_up_question = None
             if intent.replace_trip_location and not any(
                     f in self.state.routing.get("applied_fields", []) for f in
                     ("origin", "destination", "destination_country")):
@@ -309,6 +310,11 @@ class ConversationFlow(Flow[TurnState]):
         # If a required field is missing, do not present speculative conclusions.
         reply = decision.reply if not self.state.questions else ""
         question = next(iter(self.state.questions), decision.follow_up_question)
+        if (self.state.routing.get("execution_type") == "direct_reply"
+                and not self.state.questions and not self.state.routing.get("rejected_updates")
+                and not self.state.routing.get("context_extraction_failed")
+                and record_only_request(self.state.message)):
+            question = None
         self.state.reply = render_direct_reply(reply, question)
 
     def _present_research(self, draft, footnotes, *, labels=(), protected=(),
@@ -365,7 +371,7 @@ class ConversationFlow(Flow[TurnState]):
         footnotes = SourceFootnotes()
         footnotes.add_evidence(state.evidence)
         retained = retained_response(self._proposal, state, self._prior_context,
-                                     self.state.routing, footnotes)
+                                     self.state.routing, footnotes, message=self.state.message)
         if retained is not None:
             reply, reused = retained
             if self.state.actions != list(self._proposal.actions):
@@ -542,7 +548,8 @@ class ConversationFlow(Flow[TurnState]):
                     display_report = scoped_transport_report(report, self.state.message)
                     rendered = (render_report(action, report) if transient
                                 else compact_report(action, display_report, footnotes,
-                                    flight_only=action == Capability.TRANSPORT and flight_only_question(self.state.message)))
+                                    flight_only=action == Capability.TRANSPORT and flight_only_question(self.state.message),
+                                    context=state.context, message=self.state.message))
                     if transient and not advisory:
                         state.reports.pop(action.value, None)
                     elif not transient and not advisory:

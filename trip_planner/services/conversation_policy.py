@@ -201,23 +201,63 @@ _DATE_RANGE = re.compile(r"\bfrom\s+(\d{1,2})\s+to\s+(\d{1,2})\s+("
 _UNCERTAIN = re.compile(r"\b(?:not|never|maybe|either|or|if|unless|example|instead of)\b|[\"“”]", re.I)
 
 
+_FULL_DATE_RANGE = re.compile(
+    r"\b(?:from\s+)?(\d{1,2})\s+(" + "|".join(_MONTHS) +
+    r")\s+(\d{4})\s+(?:to|through)\s+(\d{1,2})\s+(" +
+    "|".join(_MONTHS) + r")\s+(\d{4})\b", re.I)
+
+
 def explicit_same_month_range(text):
-    """Recognize only a single affirmative, year-qualified from/to range."""
-    matches = list(_DATE_RANGE.finditer(text))
-    if len(matches) != 1 or _UNCERTAIN.search(text):
+    """Single affirmative named-date range (compressed or two full dates).
+
+    Ignore only separate, explicit instructions not to plan/research; a
+    qualification of the dates themselves must still prevent repair.
+    """
+    cleaned = re.sub(r"(?i)(?<=[.!?])\s*Do not (?:plan again(?: yet)?|research flights)(?:[.!?]|$)", "", text)
+    matches = [(m, False) for m in _DATE_RANGE.finditer(cleaned)]
+    matches += [(m, True) for m in _FULL_DATE_RANGE.finditer(cleaned)]
+    if (len(matches) != 1 or _UNCERTAIN.search(cleaned)
+            or re.search(r"\b(?:no|could|would|suppose|hypothetically|tentative|possibly|without)\b", cleaned, re.I)):
         return None
-    m = matches[0]
-    remainder = text[:m.start()] + text[m.end():]
+    m, full = matches[0]
+    remainder = cleaned[:m.start()] + cleaned[m.end():]
     if re.search(r"\b(?:\d{4}|" + "|".join(_MONTHS) + r")\b", remainder, re.I):
         return None
+    def month_number(value):
+        return [v.casefold() for v in _MONTHS].index(value.casefold()) + 1
     try:
-        month = [v.casefold() for v in _MONTHS].index(m[3].casefold()) + 1
-        start, end = (date(int(m[4]), month, int(m[i])) for i in (1, 2))
+        if full:
+            start = date(int(m[3]), month_number(m[2]), int(m[1]))
+            end = date(int(m[6]), month_number(m[5]), int(m[4]))
+        else:
+            start, end = (date(int(m[4]), month_number(m[3]), int(m[i])) for i in (1, 2))
         if start <= end:
             return start, end, m[0]
     except ValueError:
         pass
     return None
+
+
+def explicit_trip_date_range(message):
+    """A trip date range, not hotel availability or a local excursion."""
+    if not re.search(r"\b(?:travel(?:ling|ing)?|trip|vacation|holiday|depart(?:ing|ure)?|itinerary|change the dates to|change dates to)\b", message, re.I):
+        return None
+    if re.search(r"\b(?:hotel availability|a day trip|local day trip|excursion|availability|check.in|check.out)\b", message, re.I):
+        return None
+    return explicit_same_month_range(message)
+
+
+def date_duration_conflict(message, context, date_range):
+    if not date_range:
+        return False
+    days = (date_range[1] - date_range[0]).days + 1
+    numbers = "|".join(_WORD_NUMBERS)
+    stated = {int(_WORD_NUMBERS.get(m[1].lower(), m[1]))
+              for m in re.finditer(r"\b(\d{1,2}|"+numbers+r")[ -]days?\b", message, re.I)}
+    return (not 1 <= days <= 90 or bool(stated - {days})
+            or (context.duration_days is not None and context.duration_days != days
+                and bool(re.search(r"\bkeep everything else unchanged\b", message, re.I))))
+
 
 
 def _pace_mentioned(value, quote):
@@ -261,6 +301,19 @@ def _value(update, current_date, pending_fields=()):
             raise ValueError("budget currency not stated")
         return {"amount": str(amount), "currency": values[1].upper()}
     if field in _NUMBERS:
+        if field == "duration_days":
+            span = explicit_same_month_range(quote)
+            if span is not None:
+                days = (span[1] - span[0]).days + 1
+                if values != [str(days)]:
+                    raise ValueError("duration conflicts with inclusive trip dates")
+                return days
+        if (field == "party_size" and values == ["2"]
+                and re.fullmatch(r"for a couple", quote, re.I)):
+            return 2
+        if (field == "party_size" and values == ["1"]
+                and re.fullmatch(r"I (?:am|will be) travel(?:l)?ing solo", quote, re.I)):
+            return 1
         # An explicitly singular child is one, not an invented default.
         if field == "children_count" and values == ["1"] and re.search(
                 r"\b(?:a|an|one)\s+(?:(?:[\w-]+)[ -]year[ -]old\s+)?(?:child|kid|son|daughter)\b", quote, re.I):
@@ -496,6 +549,12 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
     # Dates form one atomic change, so moving a whole trip later or earlier
     # cannot fail against the old counterpart or leave a half-updated trip.
     date_fields = {"start_date", "return_date"}
+    literal_trip_range = explicit_trip_date_range(message)
+    if literal_trip_range:
+        date_fields.add("duration_days")
+        if date_duration_conflict(message, state.context, literal_trip_range):
+            rejected.extend({"field": f, "reason": "conflicting_date_duration"}
+                            for f in sorted(date_fields))
     date_updates = [u for u in proposed.updates if u.field.value in date_fields]
     if date_updates:
         try:
@@ -509,7 +568,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                     raise ValueError("duplicate or ungrounded date")
                 seen.add(field)
                 literal_range = explicit_same_month_range(message)
-                if literal_range and not update.clear:
+                if literal_range and not update.clear and field != "duration_days":
                     update = update.model_copy(update={"quote": literal_range[2]})
                 trial[field] = _value(update, current_date, {p.required_field for p in state.pending_actions})
             data = TripContext.model_validate(trial).model_dump(mode="python")
@@ -884,13 +943,13 @@ def has_material_context_rejection(rejected_updates):
 def actionable_context_rejections(intent, context, rejected_updates):
     """An unsupported ancillary note isn't an independently requested change.
 
-    Only ignore an ungrounded note for specialist discovery/visa when the
+    Only ignore an ungrounded note for specialist discovery/visa/hotel when the
     traveller had no prior notes or the model reports no material change.
     Keep the rejection in diagnostics. Never delete a note, bypass explicit location replacement or resume
     failures, or use this rule to authorize a direct tool.
     """
     if (intent.execution_type == "specialist"
-            and intent.actions in ([Capability.DISCOVERY], [Capability.VISA])
+            and intent.actions in ([Capability.DISCOVERY], [Capability.VISA], [Capability.HOTEL])
             and not intent.replace_trip_location and not intent.resume_pending
             and (not context.notes or not getattr(intent, "material_context_change", True))):
         return [row for row in rejected_updates if not (
