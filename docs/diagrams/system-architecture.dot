@@ -1,0 +1,41 @@
+digraph Architecture {
+  graph [rankdir=TB, bgcolor="white", pad=.20, nodesep=.38, ranksep=.42, fontname="Arial", labelloc=t, label="Trip Planner | Conversational MVP (local)", fontsize=22, splines=polyline];
+  node [shape=box, style="rounded,filled", fontname="Arial", fontsize=12, color="#94a3b8", fillcolor="#f8fafc", fontcolor="#0f172a", margin="0.18,0.11"];
+  edge [color="#64748b", arrowsize=.65, fontname="Arial", fontsize=10, fontcolor="#334155"];
+  user [label="Traveller", fillcolor="#e0f2fe", color="#0284c7"];
+  ui [label="FastAPI browser UI / CLI"];
+  session [label="TripConversation\nPer-message Flow", fillcolor="#dbeafe",color="#2563eb"];
+  state [shape=cylinder,label="ConversationState\nContext · history · reports\npending requests · evidence",fillcolor="#e0f2fe"];
+  concierge [label="Concierge\nOpenAI (evaluated configuration)",fillcolor="#e0e7ff",color="#6366f1"];
+  gate [shape=diamond,style=filled,fillcolor="#fef3c7",color="#d97706",label="Validated\nroute"];
+  direct [label="Direct reply\nor clarification"];
+  lookup [label="DirectLookupSession\nValidated, quota-bound"];
+  specialist [label="Capability registry\nTravel · Planning · Visa",fillcolor="#e0e7ff",color="#6366f1"];
+  tools [label="ResearchSession\nTools · quotas · evidence",fillcolor="#dcfce7",color="#16a34a"];
+  providers [label="Provider adapters\nTavily · Maps · FlightAPI",fillcolor="#dcfce7",color="#16a34a"];
+  report [label="Typed report validation\nCompatible web research retention",fillcolor="#dbeafe"];
+  presentation [label="Compact draft\nOptional validated synthesis",fillcolor="#f3e8ff",color="#9333ea"];
+  live [label="Restricted live display\nAttribution, no retained live report"];
+  reply [label="Response + permitted sources\nSafe status / metrics",fillcolor="#e0f2fe",color="#0284c7"];
+  evaluator [label="Evaluation runner\nDeterministic + optional judge",style="rounded,dashed,filled",fillcolor="#f1f5f9"];
+  user -> ui -> session;
+  session -> state [dir=both,label="owns"]; {rank=same; session; state; evaluator;}
+  evaluator -> session [style=dashed,label="test conversations"];
+  session -> concierge -> gate;
+  gate -> direct [label="reply"];
+  gate -> lookup [label="lookup"];
+  gate -> specialist [label="research"];
+  {rank=same; direct; specialist; lookup;}
+  specialist -> tools;
+  tools -> providers [dir=both];
+  lookup -> providers [dir=both];
+  specialist -> report [label="typed result"];
+  report -> state [style=dashed,label="permitted state",constraint=false];
+  report -> presentation [label="eligible web"];
+  report -> live [label="live path"];
+  lookup -> live [constraint=false];
+  direct -> reply;
+  presentation -> reply;
+  live -> reply;
+  {rank=same; presentation; live;}
+}

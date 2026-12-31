@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 470" role="img" aria-labelledby="title desc">
+<title id="title">Regression comparison</title><desc id="desc">Production seconds, reported tokens, synthesis fallbacks. All runs 212 of 212 deterministic checks; 12 unverified critical criteria.</desc>
+<rect width="840" height="470" fill="#fff"/>
+<text x="28" y="38" font-family="Arial,sans-serif" font-size="22" fill="#0f172a" font-weight="bold">Historical web-only regression · 21 turns</text>
+<text x="28" y="64" font-family="Arial,sans-serif" font-size="14" fill="#475569" font-weight="normal">All versions: 212/212 deterministic checks; 12 critical criteria unverified</text>
+<text x="28" y="101" font-family="Arial,sans-serif" font-size="17" fill="#0f172a" font-weight="bold">Production time (seconds, excluding judge)</text>
+<text x="28" y="146" font-family="Arial,sans-serif" font-size="15" fill="#0f172a" font-weight="bold">4C.6</text>
+<rect x="120" y="126" width="555.1" height="27" rx="3" fill="#94a3b8"/>
+<text x="683.06905" y="145" font-family="Arial,sans-serif" font-size="14" fill="#0f172a" font-weight="bold">564.5 s</text>
+<text x="28" y="192" font-family="Arial,sans-serif" font-size="15" fill="#0f172a" font-weight="bold">RC1</text>
+<rect x="120" y="172" width="539.7" height="27" rx="3" fill="#64748b"/>
+<text x="667.6631666666666" y="191" font-family="Arial,sans-serif" font-size="14" fill="#0f172a" font-weight="bold">548.8 s</text>
+<text x="28" y="238" font-family="Arial,sans-serif" font-size="15" fill="#0f172a" font-weight="bold">RC2</text>
+<rect x="120" y="218" width="489.5" height="27" rx="3" fill="#2563eb"/>
+<text x="617.4954666666666" y="237" font-family="Arial,sans-serif" font-size="14" fill="#0f172a" font-weight="bold">497.8 s</text>
+<text x="28" y="286" font-family="Arial,sans-serif" font-size="17" fill="#0f172a" font-weight="bold">Production reported tokens</text>
+<text x="595" y="286" font-family="Arial,sans-serif" font-size="16" fill="#0f172a" font-weight="bold">Synthesis fallbacks</text>
+<text x="28" y="330" font-family="Arial,sans-serif" font-size="14" fill="#0f172a" font-weight="bold">4C.6</text>
+<rect x="120" y="313" width="343.7" height="22" rx="3" fill="#94a3b8"/>
+<text x="471.6881714285714" y="329" font-family="Arial,sans-serif" font-size="13" fill="#0f172a" font-weight="bold">329,564</text>
+<text x="640" y="330" font-family="Arial,sans-serif" font-size="16" fill="#0f172a" font-weight="bold">2</text>
+<text x="28" y="364" font-family="Arial,sans-serif" font-size="14" fill="#0f172a" font-weight="bold">RC1</text>
+<rect x="120" y="347" width="354.7" height="22" rx="3" fill="#64748b"/>
+<text x="482.65277142857144" y="363" font-family="Arial,sans-serif" font-size="13" fill="#0f172a" font-weight="bold">340,078</text>
+<text x="640" y="364" font-family="Arial,sans-serif" font-size="16" fill="#0f172a" font-weight="bold">3</text>
+<text x="28" y="398" font-family="Arial,sans-serif" font-size="14" fill="#0f172a" font-weight="bold">RC2</text>
+<rect x="120" y="381" width="344.3" height="22" rx="3" fill="#2563eb"/>
+<text x="472.3337" y="397" font-family="Arial,sans-serif" font-size="13" fill="#0f172a" font-weight="bold">330,183</text>
+<text x="640" y="398" font-family="Arial,sans-serif" font-size="16" fill="#0f172a" font-weight="bold">3</text>
+<text x="28" y="440" font-family="Arial,sans-serif" font-size="13" fill="#475569" font-weight="normal">Observed stochastic runs; RC2 strict regression gate failed. Not a factual accuracy score.</text>
+</svg>
