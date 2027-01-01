@@ -372,7 +372,7 @@ def validate_report(report: SpecialistReport, session: ResearchSession,
             elif option.mode == TransportationMode.FLIGHT and not option.flight_duration_evidence_ids:
                 option.estimated_door_to_door_hours = None
         if missing_map:
-            report.limitations.insert(0, "No matching Maps evidence supports some route times or distances; those estimates remain unverified.")
+            report.limitations.insert(0, "Some journey times and distances could not be verified. Check the route before setting off.")
         if not any(e.kind in ("search", "extract") for e in session.evidence.values()):
             report.limitations.insert(0, "No web evidence for current transport conditions, access or restrictions; verify before travel.")
         for restriction in report.restrictions:

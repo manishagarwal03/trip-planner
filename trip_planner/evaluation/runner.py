@@ -18,7 +18,7 @@ NUMERIC = ("elapsed_seconds", "structured_attempts", "failed_structured_attempts
            "evidence_count", "provider_attempts", "synthesis_attempts",
            "input_payload_chars", "instruction_chars")
 FLAGS = ("failed", "research_reused", "context_handled_inline", "live_content_used",
-         "research_recovery_failed")
+         "research_recovery_failed", "retained_report_preserved")
 ROUTING_FLAGS = ("intent_guard_used", "context_extraction_failed", "context_optional_fallback",
                  "context_extraction_required", "context_extraction_performed",
                  "context_handled_inline", "research_reused", "lookup_rejected")
@@ -41,6 +41,7 @@ def safe_metrics(metrics):
                                  "new_numeric_claim","missing_or_reordered_label","missing_qualification",
                                  "unexpected_alternative","restricted_or_incomplete"}),
                              ("research_contract_status", {"complete","incomplete"}),
+                             ("research_scope", {"hotel_compare", "budget_estimate"}),
                              ("status", {"ok","empty","partial","error","failed","denied","unavailable","invalid_arguments"})):
             if m.get(key) in allowed:
                 item[key] = m[key]
@@ -57,6 +58,7 @@ def safe_routing(routing):
     out = {k: routing[k] for k in ROUTING_FLAGS if type(routing.get(k)) is bool}
     for key, allowed in (("execution_type", {"direct_reply","clarification","tool","specialist"}),
                          ("direct_lookup", set(TOOLS)),
+                         ("research_scope", {"hotel_compare", "budget_estimate"}),
                          ("synthesis_status", {"applied","fallback","skipped"})):
         if routing.get(key) in allowed:
             out[key] = routing[key]

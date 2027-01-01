@@ -1093,6 +1093,9 @@ def partial_context_on_block(old, proposed, applied, rejected, *, replacing_loca
 def context_clarification(rejected):
     """Expose field labels, never raw model input or exceptions."""
     labels = {"total_budget": "total budget and currency", "start_date": "departure date",
+              "duration_days": "trip duration", "travel_scope": "domestic or international travel preference",
+              "origin_country": "country of departure", "destination_country": "destination country",
+              "max_drive_hours": "maximum driving time", "adults": "number of adults",
               "return_date": "return date", "children_ages": "children's ages",
               "children_count": "number of children", "party_size": "total number of travellers",
               "max_flight_hours": "maximum flight duration", "direct_flights_only": "nonstop flight requirement",

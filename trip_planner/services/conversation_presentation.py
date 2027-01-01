@@ -225,11 +225,11 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
             lines.append("Check whether breakfast is included in your room rate.")
         lines.append("Confirm amenities and room availability for your dates before booking.")
     elif isinstance(report, ItineraryReport) and report.days:
-        lines.append("Provisional plan; confirm opening hours and travel conditions. Without confirmed flight times, keep arrival and departure activities flexible.")
+        lines.append("Provisional plan; confirm opening hours and travel conditions. Keep arrival and departure activities flexible until travel timings are confirmed.")
         for day in report.days:
             activities = "\n".join("- " + a for a in day.activities)
             detail = [activities, ("Travel: " + day.transport_notes) if day.transport_notes else "",
-                      ("Note: " + "; ".join(day.considerations)) if day.considerations else ""]
+                      ("Keep in mind: " + " ".join(day.considerations)) if day.considerations else ""]
             lines.append(f"**Day {day.day}: {day.title}**\n" + "\n".join(x for x in detail if x) + footnotes.cite(day.evidence_ids))
         # Preserve material findings, including missing research and evidence;
         # task is instructed not to duplicate the schedule in these fields.
@@ -247,7 +247,7 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
         for f in findings:
             lines.append(f"**{f.title}** — {f.detail}" + footnotes.cite(f.evidence_ids))
         if not findings:
-            lines.append("No usable findings were returned within the research limits.")
+            lines.append("I couldn’t confirm enough information to give you a reliable answer.")
     if report.limitations:
         lines.append(_limits(report.limitations))
     return "\n\n".join(lines)
@@ -318,7 +318,7 @@ def protect_itinerary_budget(report, context):
         return report
     budget = context.constraints.total_budget
     note = (f"Your total budget is {budget.currency} {budget.amount:,}. "
-            "Confirm combined flights, accommodation, local transport, meals and activities "
+            "Confirm the combined cost of transport, accommodation, meals and activities "
             "before deciding whether this plan fits your budget.")
     return report.model_copy(update={"limitations": list(dict.fromkeys([*report.limitations, note]))})
 
@@ -406,50 +406,67 @@ def setup_acknowledgement(ctx, fields, *, prior=None, message=""):
                                            "start_date", "return_date", "duration_days", "travel_window"))
     if {"start_date", "return_date"} & fields:
         if ctx.start_date and ctx.return_date:
-            parts.append(f"trip dates: {_date_span(ctx.start_date, ctx.return_date)}")
-        else:
-            if "start_date" in fields and ctx.start_date:
-                parts.append(f"departure: {_date_text(ctx.start_date)}")
-            if "return_date" in fields and ctx.return_date:
-                parts.append(f"return: {_date_text(ctx.return_date)}")
-        if ctx.duration_days and "duration_days" not in fields and ctx.start_date and ctx.return_date:
-            if (ctx.return_date - ctx.start_date).days + 1 == ctx.duration_days:
-                parts.append(f"{ctx.duration_days}-day trip")
+            parts.append(f"Your trip dates are {_date_span(ctx.start_date, ctx.return_date)}.")
+        elif "start_date" in fields and ctx.start_date:
+            parts.append(f"You'll leave on {_date_text(ctx.start_date)}.")
+        elif "return_date" in fields and ctx.return_date:
+            parts.append(f"You'll return on {_date_text(ctx.return_date)}.")
     if "travel_window" in fields and ctx.travel_window:
-        parts.append(f"travel window: {ctx.travel_window}")
-    if "origin" in fields and ctx.origin:
-        parts.append(f"departing from {ctx.origin}")
-    if "duration_days" in fields and ctx.duration_days:
-        parts.append(f"{ctx.duration_days}-day trip")
+        parts.append(f"You're thinking of travelling {ctx.travel_window}.")
+    if {"origin", "duration_days", "travel_scope"} & fields:
+        duration = f"{ctx.duration_days}-day " if ctx.duration_days and "duration_days" in fields else ""
+        scope = f"{ctx.travel_scope} " if ctx.travel_scope else ""
+        origin = f" from {ctx.origin}" if ctx.origin and "origin" in fields else ""
+        if duration or origin or ("travel_scope" in fields and scope):
+            article = "an" if not duration and scope.startswith("international") else "a"
+            parts.append(f"Let's plan {article} {duration}{scope}trip{origin}.")
     if {"destination", "destination_country"} & fields and ctx.destination:
         destination = ctx.destination
         if ctx.destination_country and normalize_text(ctx.destination_country) not in normalize_text(destination):
             destination += f", {ctx.destination_country}"
         if prior and prior.destination and prior.destination != ctx.destination:
-            parts.append(f"destination changed from {prior.destination} to {destination}")
+            parts.append(f"We'll switch from {prior.destination} to {destination}.")
         else:
-            parts.append(f"destination: {destination}")
-    if "travel_style" in fields and ctx.preferences.travel_style:
-        parts.append(f"{ctx.preferences.travel_style} travel")
-    if {"adults", "children_count", "children_ages", "party_size"} & set(fields) and ctx.travellers:
+            parts.append(f"Let's focus on {destination}.")
+    if {"adults", "children_count", "children_ages", "party_size"} & fields and ctx.travellers:
         t = ctx.travellers
-        if t.adults is not None and t.children_count is not None:
-            parts.append(f"{t.adults} adult{'s' if t.adults != 1 else ''} and {t.children_count} {'child' if t.children_count == 1 else 'children'}")
-        elif "adults" in fields and t.adults is not None:
-            parts.append(f"{t.adults} adult{'s' if t.adults != 1 else ''}")
-        elif "children_count" in fields and t.children_count is not None:
-            parts.append(f"{t.children_count} {'child' if t.children_count == 1 else 'children'}")
-    if "party_size" in fields and ctx.party_size is not None and not (
-            ctx.travellers and ctx.travellers.adults is not None and ctx.travellers.children_count is not None):
-        parts.append(f"{ctx.party_size} traveller{'s' if ctx.party_size != 1 else ''}")
+        people = []
+        if t.adults is not None:
+            people.append(f"{t.adults} adult{'s' if t.adults != 1 else ''}")
+        if t.children_count is not None:
+            child = f"{t.children_count} {'child' if t.children_count == 1 else 'children'}"
+            if t.children_ages:
+                child += " (age" + ("s " if len(t.children_ages) > 1 else " ") + ", ".join(map(str, t.children_ages)) + ")"
+            people.append(child)
+        if people:
+            parts.append("I'll plan for " + " and ".join(people) + ".")
+    elif "party_size" in fields and ctx.party_size is not None:
+        parts.append(f"I'll plan for {ctx.party_size} traveller{'s' if ctx.party_size != 1 else ''}.")
+    if "travel_style" in fields and ctx.preferences.travel_style and not (
+            {"adults", "children_count", "children_ages", "party_size"} & fields):
+        style = ctx.preferences.travel_style
+        parts.append(f"I'll keep your {style} travel preferences in mind.")
     if "total_budget" in fields and ctx.constraints.total_budget:
         b = ctx.constraints.total_budget
-        parts.append(f"total budget {b.currency} {b.amount:,}")
-    if "preferred_activities" in fields and ctx.preferences.preferred_activities:
-        parts.append("interests: " + ", ".join(ctx.preferences.preferred_activities))
-    if "dietary_preferences" in fields and ctx.preferences.dietary_preferences:
-        parts.append("diet: " + ", ".join(ctx.preferences.dietary_preferences))
-    reply = "Got it — " + "; ".join(parts) + "." if parts else "I've updated the confirmed trip details."
+        parts.append(f"I'll use {b.currency} {b.amount:,} as the total budget.")
+    interests = ctx.preferences.preferred_activities if "preferred_activities" in fields else []
+    diet = ctx.preferences.dietary_preferences if "dietary_preferences" in fields else []
+    if interests or diet:
+        fragments = []
+        if interests:
+            fragments.append("experiences such as " + ", ".join(interests))
+        if diet:
+            fragments.append("food options that suit your preferences (" + ", ".join(diet) + ")")
+        parts.append("I'll look for " + " and ".join(fragments) + ".")
+    if "max_drive_hours" in fields and ctx.max_drive_hours is not None:
+        parts.append(f"I'll keep your {ctx.max_drive_hours:g}-hour driving limit in mind.")
+    if "max_flight_hours" in fields and ctx.constraints.max_flight_hours is not None:
+        parts.append(f"I'll keep your {ctx.constraints.max_flight_hours:g}-hour flight limit in mind.")
+    if "mobility_preferences" in fields and ctx.mobility_preferences:
+        parts.append("I'll take your transport preferences into account.")
+    if "accommodation_preferences" in fields and ctx.accommodation_preferences:
+        parts.append("I'll keep those accommodation preferences in mind.")
+    reply = " ".join(parts) if parts else "Got it, I've updated your trip details."
     if record_only_request(message) or previously_set:
         return reply, None
     if not ctx.origin:
@@ -464,9 +481,9 @@ def setup_acknowledgement(ctx, fields, *, prior=None, message=""):
     elif not ctx.destination and not ctx.preferences.preferred_activities:
         question = "What types of experiences does your family enjoy?" if ctx.preferences.travel_style == "family" else "What types of experiences do you enjoy?"
     elif not ctx.destination:
-        question = "Do you have any travel-time limits or countries you want to exclude?"
+        question = "How far are you comfortable travelling?"
         if ctx.constraints.max_flight_hours is not None or ctx.max_drive_hours is not None or ctx.constraints.excluded_countries:
-            question = "Would you like me to recommend destinations using these details?"
+            question = "Shall I suggest a few destinations that fit?"
     elif not ctx.start_date and not ctx.travel_window:
         question = "When are you thinking of travelling?"
     else:

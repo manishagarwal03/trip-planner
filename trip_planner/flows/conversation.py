@@ -24,7 +24,7 @@ from trip_planner.services.conversation_presentation import (
     retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question, record_only_request,
     missing_itinerary_places, protect_itinerary_budget, retained_hotel_transport_fallback,
 )
-from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations
+from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations, advisor_question
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
@@ -82,7 +82,9 @@ class ConversationFlow(Flow[TurnState]):
         self._prior_discoveries = list(state.discoveries)
         greeting = re.fullmatch(r"(?:hi|hello|hey|how are you|hi[, ]+how are you)[.!? ]*", self.state.message, re.I)
         if greeting:
-            decision = RouterDecision(reply="Hello! How can I help with your travel plans?")
+            decision = RouterDecision(reply=("Hi! I'm doing well, thanks. What kind of trip are you thinking about?"
+                if "how are you" in self.state.message.casefold()
+                else "Hi! Let's plan your next trip. What do you have in mind?"))
             metric = {"stage": "understand_turn", "elapsed_seconds": 0.0, "token_usage": {}, "local_reply": True}
         else:
             decision, metric = self._runtime.interpret(RouterInput(
@@ -347,7 +349,9 @@ class ConversationFlow(Flow[TurnState]):
                 and not self.state.routing.get("context_extraction_failed")
                 and record_only_request(self.state.message)):
             question = None
-        self.state.reply = render_direct_reply(reply, question)
+        if not self.state.questions and self.state.routing.get("execution_type") != "clarification":
+            question = advisor_question(question, self.state.message, self.state.conversation.history)
+        self.state.reply = strip_citations(render_direct_reply(reply, question))
 
     def _present_research(self, draft, footnotes, *, labels=(), protected=(),
                           question=None, fallback_question=None, forbidden=(),
@@ -392,9 +396,8 @@ class ConversationFlow(Flow[TurnState]):
                     "synthesis_reason":skip_reason, "synthesis_attempts":0, "token_usage":{},
                     "elapsed_seconds":0.0})
         self.state.sources = footnotes.source_items()
-        if final_question and any(final_question.casefold() in m.text.casefold()
-                                  for m in state.history[-4:] if m.role == "assistant") and not question:
-            final_question = None
+        if not question:
+            final_question = advisor_question(final_question, self.state.message, state.history)
         return "\n\n".join(x for x in (strip_citations(answer), final_question) if x)
 
     @listen("specialist_research")
