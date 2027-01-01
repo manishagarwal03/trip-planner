@@ -48,8 +48,183 @@ function inline(node, value) {
   }
   node.append(document.createTextNode(value.slice(start)));
 }
-function rich(node, value) {
-  const lines = String(value).split(/\r?\n/);
+// Rich views are an enhancement of the canonical reply, not a second
+// answer. Match every byte of the table before replacing it with a visual.
+// No raw HTML, remote media, or background requests are introduced.
+function canonicalTable(table) {
+  const safe = cell => typeof cell === "string" && cell.length > 0 && cell.length <= 2400 && !/[|\r\n]/.test(cell);
+  if (!table || !Array.isArray(table.columns) || table.columns.length < 2 || table.columns.length > 3 ||
+      !table.columns.every(safe) || !Array.isArray(table.rows) || table.rows.length < 2 || table.rows.length > 14 ||
+      !table.rows.every(row => Array.isArray(row) && row.length === table.columns.length && row.every(safe))) return null;
+  const line = cells => "| " + cells.join(" | ") + " |";
+  return [line(table.columns), line(table.columns.map(() => "---")), ...table.rows.map(line)].join("\n");
+}
+function visualMatch(presentation, block, wholeReply) {
+  if (presentation?.version !== 1 || !Array.isArray(presentation.tables) || presentation.tables.length > 4) return null;
+  const matches = presentation.tables.map((table,index)=>({table,index})).filter(x=>canonicalTable(x.table) === block);
+  if (matches.length !== 1 || wholeReply.split(block).length !== 2) return null;
+  return matches[0];
+}
+function safeActionLink(link) {
+  if (typeof link?.url !== "string" || link.url.length > 2048) return null;
+  let url;
+  try { url = new URL(link.url); } catch (_) { return null; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  const lower = url.hostname.toLowerCase();
+  if (link.kind === "map_search" || link.kind === "directions") {
+    const search = link.kind === "map_search";
+    if (lower !== "www.google.com" || url.pathname !== (search ? "/maps/search/" : "/maps/dir/") ||
+        url.hash || url.searchParams.get("api") !== "1" || url.searchParams.getAll("api").length!==1 ||
+        !url.searchParams.get(search ? "query" : "destination") ||
+        url.searchParams.getAll(search ? "query" : "destination").length!==1 ||
+        [...url.searchParams.keys()].some(k=>!["api",search?"query":"destination"].includes(k))) return null;
+  } else if (link.kind === "related_page") {
+    if (!lower.includes(".") || /(?:^|\.)(localhost|local|internal)$/.test(lower) ||
+        /^[0-9.]+$/.test(lower) || lower.startsWith("[") ||
+        [...url.searchParams.keys()].some(k=>/token|password|secret|credential|api.?key|signature|session|auth/i.test(k))) return null;
+  } else return null;
+  return url;
+}
+function appendPlaceLinks(node, group) {
+  if (!group || !Array.isArray(group.links) || group.links.length > 3) return false;
+  const links = el("div",undefined,"place-links");
+  const labels = {map_search:"Map search", directions:"Directions", related_page:"Related page"};
+  const used = new Set();
+  for (const link of group.links) {
+    const url = safeActionLink(link);
+    if (!url || used.has(link.kind)) continue;
+    used.add(link.kind);
+    const label = labels[link.kind];
+    const a = el("a",label,"place-link");
+    a.href=url.href; a.target="_blank"; a.rel="noopener noreferrer";
+    a.referrerPolicy="no-referrer";
+    a.title=link.kind === "map_search" ? "Search Google Maps and confirm the correct place" :
+      link.kind === "directions" ? "Open Google Maps and choose your origin" : "Related research on "+url.hostname+"; not a verified booking site";
+    a.setAttribute("aria-label",label+" for "+group.label+" (opens new tab)");
+    links.append(a);
+  }
+  if (!links.childElementCount) return false;
+  node.append(links);
+  return true;
+}
+function rowLinkGroup(presentation, tableIndex, rowIndex, name) {
+  if (!Array.isArray(presentation?.place_actions) || presentation.place_actions.length > 30) return null;
+  const groups = presentation.place_actions.filter(g=>g?.table_index===tableIndex && g?.row_index===rowIndex && g.label===name);
+  return groups.length===1 ? groups[0] : null;
+}
+function visualCards(table, index, presentation) {
+  const isTimeline=table.kind==="itinerary";
+  const container=el("div",undefined,isTimeline?"travel-timeline":"travel-cards");
+  const symbol={destinations:"⌖",hotels:"▤",hotel_comparison:"▤",itinerary:""}[table.kind];
+  table.rows.forEach((row,i)=>{
+    const item=el("section",undefined,isTimeline?"timeline-day":"travel-card");
+    const top=el("div",undefined,"visual-card-head");
+    if (symbol) {
+      const picture=el("span",symbol,"place-symbol");
+      picture.setAttribute("aria-hidden","true");
+      top.append(picture);
+    }
+    const header=el("h3",undefined,"visual-card-title");
+    inline(header,row[0]); top.append(header);
+    item.append(top);
+    for(let j=1;j<row.length;j++){
+      const body=el("p",undefined,table.kind==="hotels" && j===1?"visual-location":"visual-detail");
+      inline(body,row[j]); item.append(body);
+    }
+    appendPlaceLinks(item,rowLinkGroup(presentation,index,i,row[0]));
+    container.append(item);
+  });
+  if (container.querySelector(".place-links"))
+    container.append(el("p","Map links search by name; confirm the correct place. Directions let you choose your origin.","visual-note"));
+  return container;
+}
+function visualCostChart(table, index, presentation) {
+  if (!Array.isArray(presentation?.cost_charts) || presentation.cost_charts.length > 4) return null;
+  const charts=presentation.cost_charts.filter(c=>c?.table_index===index);
+  if (charts.length!==1) return null;
+  const chart=charts[0];
+  if (!/^[A-Z]{3}$/.test(chart.currency) || !Array.isArray(chart.bars) ||
+      chart.bars.length!==table.rows.length || chart.bars.length>6) return null;
+  // Decimal strings come from the backend; never use floats for the
+  // displayed amounts. Number conversion is solely to draw meter lengths.
+  const decimal = v => typeof v==="string" && /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : NaN;
+  const points=chart.bars.map((b,i)=>({index:b?.row_index,min:decimal(b?.minimum),max:decimal(b?.maximum)}));
+  if (points.some((b,i)=>b.index!==i || !Number.isFinite(b.min) || !Number.isFinite(b.max) ||
+      b.min<0 || b.max<b.min || b.max>1e12)) return null;
+  const scale=Math.max(...points.map(b=>b.max));
+  if (!(scale>0)) return null;
+  // Defensive parity: compare the bars to the canonical rendered currency
+  // and amounts; malformed metadata falls back to the unchanged cost table.
+  const amount = /^(?:([A-Z]{3}) )([0-9,]+(?:\.\d+)?)(?:–([A-Z]{3}) ([0-9,]+(?:\.\d+)?))? \(illustrative whole-party estimate\)\./;
+  if (table.rows.some((row,i)=>{
+    const m=row[1]?.match(amount);
+    return !m || m[1]!==chart.currency || (m[3] && m[3]!==chart.currency) ||
+      Number(m[2].replaceAll(",",""))!==points[i].min ||
+      Number((m[4]||m[2]).replaceAll(",",""))!==points[i].max;
+  })) return null;
+  const box=el("div",undefined,"cost-visual");
+  box.append(el("p","Estimated cost by category ("+chart.currency+"). Bars show upper estimates on a common scale; not a total.","visual-note"));
+  table.rows.forEach((row,i)=>{
+    const card=el("div",undefined,"cost-row");
+    const title=el("h3",undefined,"visual-card-title"); inline(title,row[0]); card.append(title);
+    const meter=el("meter",undefined,"cost-meter");
+    meter.min=0; meter.max=scale; meter.value=points[i].max;
+    meter.setAttribute("aria-label",row[0]+" upper estimate, "+chart.currency);
+    card.append(meter);
+    const detail=el("p",undefined,"visual-detail"); inline(detail,row[1]); card.append(detail);
+    box.append(card);
+  });
+  return box;
+}
+function enhanceTable(wrap, match, presentation) {
+  if (!match) return wrap;
+  const {table,index}=match;
+  const expected={destinations:2,hotels:3,hotel_comparison:2,itinerary:2,costs:2}[table.kind];
+  if (!expected || table.columns.length!==expected) return wrap;
+  const visual=table.kind==="costs" ? visualCostChart(table,index,presentation) : visualCards(table,index,presentation);
+  if (!visual) return wrap;
+  const section=el("section",undefined,"rich-presentation");
+  section.setAttribute("aria-label",{destinations:"Destination comparison",hotels:"Hotel options",
+    hotel_comparison:"Hotel comparison",itinerary:"Daily itinerary",costs:"Cost breakdown"}[table.kind]);
+  const controls=el("div",undefined,"visual-controls");
+  const label=table.kind==="costs"?"Chart":table.kind==="itinerary"?"Timeline":"Cards";
+  const toggle=el("button","Table view","secondary visual-toggle");
+  toggle.type="button"; toggle.setAttribute("aria-pressed","false");
+  wrap.hidden=true;
+  toggle.addEventListener("click",()=>{
+    const showTable=wrap.hidden;
+    wrap.hidden=!showTable; visual.hidden=showTable;
+    toggle.textContent=showTable?label+" view":"Table view";
+    toggle.setAttribute("aria-pressed",String(showTable));
+  });
+  controls.append(toggle); section.append(controls,visual,wrap);
+  return section;
+}
+function appendStandaloneLinks(bubble, presentation, message) {
+  if (presentation?.version!==1 || !Array.isArray(presentation.place_actions) || presentation.place_actions.length>30) return;
+  const groups=presentation.place_actions.filter(g=>g?.table_index===null && g?.row_index===null &&
+    typeof g.label==="string" && g.label.length>0 && message.includes(g.label));
+  if(groups.length!==1) return;
+  const panel=el("div",undefined,"standalone-place");
+  panel.append(el("h3",groups[0].label,"visual-card-title"));
+  if(appendPlaceLinks(panel,groups[0])) {
+    panel.append(el("p","Map links search by name; confirm the correct place.","visual-note"));
+    bubble.append(panel);
+  }
+}
+function appendCopy(bubble,message) {
+  if (!navigator.clipboard?.writeText) return;
+  const button=el("button","Copy answer","secondary copy-answer");
+  button.type="button";
+  button.addEventListener("click",async()=>{
+    try { await navigator.clipboard.writeText(message); button.textContent="Copied"; }
+    catch (_) { button.textContent="Copy unavailable"; }
+  });
+  bubble.append(button);
+}
+function rich(node, value, presentation) {
+  const wholeReply=String(value);
+  const lines = wholeReply.split(/\r?\n/);
   let list = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i], clean = line.trim();
@@ -58,6 +233,7 @@ function rich(node, value) {
     const bullet = clean.match(/^[-*]\s+(.*)$/);
     const numbered = clean.match(/^\d+[.)]\s+(.*)$/);
     if (clean.includes("|") && i+1 < lines.length && /^\s*\|?[\s:\-|]+\|?\s*$/.test(lines[i+1]) && lines[i+1].includes("-")) {
+      const start=i;
       const wrap = el("div",undefined,"table-wrap"), table = el("table");
       const cells = str => str.trim().replace(/^\||\|$/g,"").split("|").map(v => v.trim());
       let tr = el("tr");
@@ -70,7 +246,9 @@ function rich(node, value) {
         for (const cell of cells(lines[i])) { const td=el("td"); inline(td,cell); tr.append(td); }
         tbody.append(tr); i++;
       }
-      i--; table.append(tbody); wrap.append(table); node.append(wrap); list=null; continue;
+      i--; table.append(tbody); wrap.append(table);
+      const match=visualMatch(presentation,lines.slice(start,i+1).join("\n"),wholeReply);
+      node.append(enhanceTable(wrap,match,presentation)); list=null; continue;
     }
     if (bullet || numbered) {
       const tag = bullet ? "UL" : "OL";
@@ -102,13 +280,17 @@ function appendSources(bubble, sources) {
     bubble.append(details);
   }
 }
-function appendMessage(role, message, meta, sources) {
+function appendMessage(role, message, meta, sources, presentation) {
   $("welcome")?.remove();
   const turn = el("article",undefined,"turn "+role);
   if (role === "assistant") turn.append(el("div","✳","avatar"));
   const bubble=el("div",undefined,"bubble");
-  if (role==="assistant") rich(bubble,message); else bubble.textContent=message;
-  if (role === "assistant") appendSources(bubble, sources);
+  if (role==="assistant") {
+    rich(bubble,message,presentation);
+    appendStandaloneLinks(bubble,presentation,message);
+    if (bubble.querySelector(".rich-presentation, .standalone-place")) appendCopy(bubble,message);
+    appendSources(bubble, sources);
+  } else bubble.textContent=message;
   if (meta) bubble.append(el("div",meta,"turn-meta"));
   turn.append(bubble); chat.append(turn); scrollEnd(); return bubble;
 }
@@ -208,7 +390,7 @@ async function send(message) {
   try {
     const result=await api("/api/chat",payload);
     const turn=(result.metrics||[]).find(m=>m.stage==="turn");
-    const bubble = appendMessage("assistant",result.reply,turn ? (result.actions.join(", ")||"Concierge")+" · "+turn.elapsed_seconds.toFixed(1)+"s":null, result.sources);
+    const bubble = appendMessage("assistant",result.reply,turn ? (result.actions.join(", ")||"Concierge")+" · "+turn.elapsed_seconds.toFixed(1)+"s":null, result.sources, result.presentation);
     appendEvaluation(bubble, result.evaluation);
     showState(result); showDiagnostics(result);
   } catch (error) {

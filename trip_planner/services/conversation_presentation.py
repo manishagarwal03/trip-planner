@@ -36,6 +36,7 @@ class SourceFootnotes:
     def __init__(self):
         self._refs = {}
         self._sources = {}
+        self._places = {}
 
     def add_evidence(self, evidence):
         for item in evidence:
@@ -60,6 +61,27 @@ class SourceFootnotes:
                 self._refs[item.url] = (len(self._refs) + 1, item)
             numbers.append(self._refs[item.url][0])
         return " " + " ".join(f"[{i}]" for i in dict.fromkeys(numbers)) if numbers else " (unverified)"
+
+    def associate_place(self, kind, name, location, ids, *, single=False):
+        """Bind only explicit typed public places to their own evidence.
+        This turn-local metadata never enters the report or model context.
+        Conflicting associations fail closed instead of choosing a location.
+        """
+        key = (kind, name)
+        record = (location, tuple(dict.fromkeys(ids)), single)
+        if key not in self._places:
+            self._places[key] = record
+        elif self._places[key] != record:
+            self._places[key] = None
+
+    def place_records(self):
+        return {k: v for k, v in self._places.items() if v is not None}
+
+    def related_place_sources(self, ids):
+        # Only URLs actually cited in the displayed section, not the entire
+        # evidence ledger or provider responses.
+        return [self._sources[eid].url for eid in ids
+                if eid in self._sources and self._sources[eid].url in self._refs]
 
     def source_items(self):
         """Related web research for this draft, not assertion-level attribution."""
@@ -135,6 +157,9 @@ def compact_discovery(report, ctx, footnotes, *, comparison=False, recommendatio
         return "I couldn't identify a suitable option within the current research limits." + (
             "\n\n" + _limits(report.limitations) if report.limitations else "")
     lines = []
+    for c in candidates:
+        footnotes.associate_place("destinations", f"{c.city_or_region}, {c.country}", "",
+                                 c.evidence_ids, single=len(candidates) == 1)
     if recommendation:
         lines.append(f"**My provisional recommendation: {candidates[0].city_or_region}, {candidates[0].country}.**")
         lines.append(_candidate_detail(candidates[0], ctx, footnotes, recommendation=True))
@@ -204,6 +229,8 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
     lines = [f"**{'Flights' if action == Capability.TRANSPORT and flight_only else titles[action.value]}**"]
     if isinstance(report, HotelResearchReport) and report.hotels:
         for h in report.hotels:
+            footnotes.associate_place("hotels", h.name, h.location, h.evidence_ids + h.price_evidence_ids,
+                                     single=len(report.hotels) == 1)
             def status(v):
                 return "indicated" if v is True else "not indicated" if v is False else "not verified"
             selected = hotel_status_fields(context, message)

@@ -101,6 +101,7 @@ def value_reply(hotels, ctx, footnotes, *, valid_ids):
                 "Comparable family-room rates and inclusions for your dates are needed. "
                 "The nightly rate alone does not establish affordability for the whole trip.", None)
     finding = hotel_budget_findings([choice], ctx)[0]
+    footnotes.associate_place("hotels", choice.name, choice.location, choice.evidence_ids + finding.evidence_ids, single=True)
     return (f"**My provisional pick: {choice.name}.**\n\n"
             + finding.detail + footnotes.cite(choice.evidence_ids + finding.evidence_ids)
             + "\n\nThis has the lowest indicated nightly rate among the eligible priced options. "
@@ -111,6 +112,7 @@ def value_reply(hotels, ctx, footnotes, *, valid_ids):
 def selected_hotel_reply(hotel, ctx, footnotes):
     """One model-selected retained hotel, using typed facts rather than invented ranking."""
     fact = hotel_budget_findings([hotel], ctx)[0]
+    footnotes.associate_place("hotels", hotel.name, hotel.location, hotel.evidence_ids + fact.evidence_ids, single=True)
     amenities = (" Indicated amenities: " + "; ".join(hotel.amenities[:5]) + ".") if hotel.amenities else ""
     return (f"**My provisional pick: {hotel.name}.**\n\n"
             + fact.detail + amenities + footnotes.cite(hotel.evidence_ids + fact.evidence_ids)

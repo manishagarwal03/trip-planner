@@ -26,6 +26,7 @@ from trip_planner.services.conversation_presentation import (
 )
 from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations, advisor_question
 from trip_planner.services.advisor_presentation import project_tables
+from trip_planner.services.rich_presentation import enrich_presentation
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
@@ -422,8 +423,9 @@ class ConversationFlow(Flow[TurnState]):
         # Deterministic cost/retained responses can use the same layout while
         # retaining their existing no-synthesis rule. Never project provider
         # content, incomplete research or an explicit conservative fallback.
-        if web_safe and fallback_draft is None and not self.state.routing.get("context_extraction_failed") and (
-                eligible or skip_reason in {"deterministic_budget", "deterministic_retained"}):
+        can_present = (web_safe and fallback_draft is None and not self.state.routing.get("context_extraction_failed") and (
+                eligible or skip_reason in {"deterministic_budget", "deterministic_retained"}))
+        if can_present:
             draft, self._presentation = project_tables(draft, labels)
             answer = draft
         eligible = eligible and web_safe
@@ -468,7 +470,13 @@ class ConversationFlow(Flow[TurnState]):
             self.state.routing["presentation_table_count"] = len(tables)
             self.state.routing["presentation_takeaway"] = bool(re.search(
                 r"(?im)^\*\*(?:Bottom line|My pick|My advice):", answer))
-        return "\n\n".join(x for x in (strip_citations(answer), final_question) if x)
+        cleaned = strip_citations(answer)
+        if can_present:
+            self._presentation = enrich_presentation(self._presentation, cleaned, footnotes)
+            if self._presentation:
+                self.state.routing["presentation_link_groups"] = len(self._presentation.place_actions)
+                self.state.routing["presentation_chart_count"] = len(self._presentation.cost_charts)
+        return "\n\n".join(x for x in (cleaned, final_question) if x)
 
     @listen("specialist_research")
     def research(self):
@@ -763,6 +771,12 @@ class ConversationFlow(Flow[TurnState]):
                     if single_value and not transient:
                         rendered = text
                     elif scope == "hotel_compare":
+                        if not transient:
+                            prior = {h.name: h for h in state.reports["hotel"].hotels}
+                            for finding in report.findings:
+                                if finding.title in prior:
+                                    h = prior[finding.title]
+                                    footnotes.associate_place("hotels", h.name, h.location, finding.evidence_ids)
                         rendered = rendered.replace("**Where to stay**", "**Comparing your shortlisted stays**", 1)
                     elif scope == "budget_estimate":
                         rendered = rendered.replace("**Suggested itinerary**", "**Estimated trip cost**", 1)
@@ -848,7 +862,8 @@ class ConversationFlow(Flow[TurnState]):
                 eligible=bool(successful_web_sections and not incomplete and not advisory
                               and not self.state.routing.get("context_extraction_failed")
                               and not deterministic_cost_response),
-                skip_reason="deterministic_budget" if deterministic_cost_response else "restricted_or_incomplete",
+                skip_reason="deterministic_budget" if deterministic_cost_response and not incomplete and not advisory
+                else "restricted_or_incomplete",
             )
         prune_evidence(state)
 

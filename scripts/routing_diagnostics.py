@@ -38,6 +38,9 @@ def safe_routing(routing):
         result["presentation_table_count"] = routing["presentation_table_count"]
     if type(routing.get("presentation_takeaway")) is bool:
         result["presentation_takeaway"] = routing["presentation_takeaway"]
+    for key, limit in (("presentation_link_groups", 30), ("presentation_chart_count", 4)):
+        if type(routing.get(key)) is int and 0 <= routing[key] <= limit:
+            result[key] = routing[key]
     for k in _ROUTING_LISTS:
         if isinstance(routing.get(k), list):
             result[k] = [v for v in routing[k] if isinstance(v, str)]

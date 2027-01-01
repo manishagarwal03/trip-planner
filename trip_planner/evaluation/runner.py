@@ -68,6 +68,9 @@ def safe_routing(routing):
             out[key] = routing[key]
     if type(routing.get("presentation_table_count")) is int and 0 < routing["presentation_table_count"] <= 4:
         out["presentation_table_count"] = routing["presentation_table_count"]
+    for key, limit in (("presentation_link_groups", 30), ("presentation_chart_count", 4)):
+        if type(routing.get(key)) is int and 0 <= routing[key] <= limit:
+            out[key] = routing[key]
     # Expected context fields are available via the evaluated checks, not
     # arbitrary field/rejection text from a model.
     for key in ("rejected_updates", "applied_fields", "blocked", "invalidated_reports"):
