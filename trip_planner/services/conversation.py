@@ -173,15 +173,26 @@ def merge_retained_report(previous, current):
     return type(current).model_validate(current.model_copy(update=changes, deep=True).model_dump())
 
 
+def domestic_trip(ctx: TripContext) -> bool:
+    """Use confirmed scope/countries only; conflicting facts never imply domestic."""
+    if ctx.origin_country and ctx.destination_country:
+        same = normalize_country(ctx.origin_country) == normalize_country(ctx.destination_country)
+        return same and ctx.travel_scope != "international"
+    return ctx.travel_scope == "domestic"
+
+
 def resolve_route(decision: TurnDecision, request: str = ""):
     """Return accepted actions and explicit, resumable prerequisite blocks."""
     ctx = decision.context
     actions = list(dict.fromkeys(decision.actions))
     if Capability.COMPLETE in actions:
         actions.remove(Capability.COMPLETE)
-        actions.extend([Capability.TRANSPORT, Capability.HOTEL,
-                        Capability.VISA, Capability.ITINERARY] if ctx.destination
-                       else [Capability.DISCOVERY])
+        if ctx.destination:
+            actions.extend([Capability.TRANSPORT, Capability.HOTEL, Capability.ITINERARY])
+            if not domestic_trip(ctx):
+                actions.append(Capability.VISA)
+        else:
+            actions.append(Capability.DISCOVERY)
     wanted = set(actions)
     accepted, pending = [], []
     for action in (Capability.DISCOVERY, Capability.TRANSPORT, Capability.HOTEL,
@@ -570,13 +581,50 @@ def report_findings(report: SpecialistReport) -> list[Finding]:
     return result
 
 
-def supporting_findings(state: ConversationState, action: Capability) -> list[Finding]:
+def retained_hotel_names(state: ConversationState) -> list[str]:
+    report = state.reports.get("hotel")
+    return [h.name for h in report.hotels[:3]] if isinstance(report, HotelResearchReport) else []
+
+
+def scoped_research_report(report, scope, names=()):
+    """Validate the scoped output boundary; do not silently accept substitutions."""
+    if scope == "hotel_compare":
+        if not isinstance(report, HotelResearchReport):
+            raise ValueError("Expected hotel comparison")
+        allowed = {normalize_text(n) for n in names}
+        if not allowed or report.recommended_areas or any(
+                normalize_text(h.name) not in allowed for h in report.hotels):
+            raise ValueError("Comparison introduced a different shortlist")
+        # Compact rendering normally hides findings when hotels are populated.
+        # Keep the decision first and render any returned matching hotel facts.
+        findings = list(report.findings)
+        if report.hotels:
+            findings += report_findings(report.model_copy(update={"findings": []}))
+        limits = list(report.limitations) + [
+            "Compare like-for-like room rates and inclusions; current prices and availability are not confirmed."]
+        return report.model_copy(update={"hotels": [], "findings": findings[:10], "limitations": limits})
+    if scope == "budget_estimate":
+        if not isinstance(report, ItineraryReport):
+            raise ValueError("Expected budget estimate")
+        return report.model_copy(update={"days": [], "limitations": list(report.limitations) + [
+            "Budget figures are estimates, not confirmed booking prices; actual costs may vary."]})
+    return report
+
+
+def supporting_findings(state: ConversationState, action: Capability, *, research_scope="") -> list[Finding]:
     # Only itinerary needs results of other specialists. New research questions
     # get the current trip context, not every previous task's entire output.
+    if research_scope == "hotel_compare" and action == Capability.HOTEL:
+        hotel = state.reports.get("hotel")
+        if not isinstance(hotel, HotelResearchReport):
+            return []
+        return [Finding(title=f.title, detail=(DATE_REFERENCE + " " if DATE_REFERENCE in hotel.limitations else "") + f.detail[:650],
+                        evidence_ids=f.evidence_ids[:4]) for f in report_findings(hotel)[:6]]
     if action != Capability.ITINERARY:
         return []
     findings = []
-    for key in ("transport", "hotel", "visa"):
+    keys = ("transport", "hotel") if research_scope == "budget_estimate" else ("transport", "hotel", "visa")
+    for key in keys:
         report = state.reports.get(key)
         if report:
             items = report_findings(report)

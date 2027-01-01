@@ -13,6 +13,14 @@ class HotelResearchTask(ResearchTask):
     maps_calls = 0
     expected_output = 'A concise HotelResearchReport with only relevant structured fields populated, up to ten generic findings if needed, evidence IDs, limitations and optional follow-up.'
     description = """
+When research_scope=hotel_compare, the supplied retained_hotel_names are the
+entire comparison set. Use previous_findings before searching. Search only the
+missing price/amenity facts for those exact properties, never look for alternatives.
+Return the decision first in findings: one provisional preference-based choice
+and why, or explicitly say why a ranking cannot be established. Do not assert
+best value without comparable price basis and inclusions; distinguish best fit
+from best value. No new properties or recommended areas. For this mode, put the
+comparison and recommendation in findings only, with supporting evidence IDs.
 Answer the accommodation question only, focusing on the city specified in the latest message or base_city. For named properties, use focused web searches before asserting amenities. Suggest a few suitable areas or named
 properties when relevant, supported by retrieved sources. Match family size,
 preferences and budget when known. No booking inventory or real-time hotel

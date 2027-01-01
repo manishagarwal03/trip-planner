@@ -322,7 +322,6 @@ def validate_context_rows(proposal, message, *, context=None, unchanged=None):
     return ContextExtraction(updates=accepted), rejected
 
 
-
 def merge_additive_review_rows(initial, reviewed, accepted_fields, current_date, pending_fields=()):
     """Merge newly grounded list values, never overwrite an accepted scalar.
 
@@ -369,7 +368,7 @@ def normalize_retained_proposal(proposal, task_input):
                 "actions": [], "retained_view": "", "execution_type": ExecutionType.DIRECT_REPLY,
                 "intent_quote": "", "updates": [], "material_context_change": False,
                 "replace_trip_location": False, "resume_pending": False,
-                "compare_previous_candidates": False, "selected_candidate": "",
+                "compare_previous_candidates": False, "selected_candidate": "", "research_scope": "",
                 "tool_name": "", "tool_arguments": "", "response_mode": "",
                 "reply": "I don't have compatible earlier hotel results to compare without a new lookup.",
                 "follow_up_question": ""})
@@ -379,8 +378,32 @@ def normalize_retained_proposal(proposal, task_input):
             "intent_quote": task_input.message, "updates": [],
             "material_context_change": False, "replace_trip_location": False,
             "resume_pending": False, "compare_previous_candidates": False,
-            "selected_candidate": "", "tool_name": "", "tool_arguments": "",
+            "selected_candidate": "", "research_scope": "", "tool_name": "", "tool_arguments": "",
             "response_mode": "", "reply": "", "follow_up_question": ""})
+    # Protect a model-selected hotel action from expanding a clear, unchanged
+    # value-for-money shortlist follow-up into a new search for alternatives.
+    if (proposal.actions == [Capability.HOTEL] and proposal.execution_type == "specialist"
+            and task_input.retained_hotel_names and not proposal.retained_view
+            and not proposal.updates and not proposal.material_context_change
+            and not proposal.resume_pending and not proposal.replace_trip_location
+            and not task_input.pending_actions
+            and re.fullmatch(r"\s*which (?:of (?:these|those) )?(?:hotel|resort|property|stay)s? "
+                             r"(?:provides?|offers?|gives?|is) (?:the )?best value(?: for money)?[?!. ]*",
+                             task_input.message, re.I)):
+        proposal = proposal.model_copy(update={"research_scope": "hotel_compare"})
+    # Narrow protection for a standalone total-cost question on a model-selected
+    # planning route. It does not interpret multi-intent questions or new facts.
+    if (proposal.actions in ([Capability.COMPLETE], [Capability.ITINERARY])
+            and proposal.execution_type == "specialist" and not proposal.retained_view
+            and not proposal.updates and not proposal.material_context_change
+            and re.fullmatch(r"\s*(?:what (?:is|would be|will be) (?:the )?|"
+                             r"(?:give me|estimate|calculate) (?:the )?)"
+                             r"(?:approximate |estimated |rough )?(?:total |overall )?"
+                             r"(?:trip cost|cost of (?:the |this |our )?(?:whole |entire )?trip)"
+                             r"(?: for (?:the |this |our )?(?:whole |entire )?trip)?[?!. ]*",
+                             task_input.message, re.I)):
+        proposal = proposal.model_copy(update={"research_scope": "budget_estimate",
+                                               "actions": [Capability.ITINERARY]})
     if (not proposal.retained_view or proposal.updates or proposal.material_context_change
             or proposal.replace_trip_location or proposal.resume_pending or task_input.pending_actions
             or proposal.tool_name or proposal.tool_arguments or proposal.response_mode
@@ -418,6 +441,19 @@ def normalize_research_proposal(proposal, context):
     Keep all actual direct-tool arguments subject to the original contract.
     """
     changes = {}
+    scope = proposal.research_scope
+    if scope not in {"", "hotel_compare", "budget_estimate"}:
+        changes["research_scope"] = ""
+    elif scope and (proposal.execution_type != "specialist" or proposal.retained_view
+                    or proposal.tool_name or proposal.tool_arguments or proposal.response_mode):
+        changes["research_scope"] = ""
+    elif scope == "hotel_compare" and proposal.actions != [Capability.HOTEL]:
+        changes["research_scope"] = ""
+    elif scope == "budget_estimate":
+        if proposal.actions == [Capability.COMPLETE]:
+            changes["actions"] = [Capability.ITINERARY]
+        elif proposal.actions != [Capability.ITINERARY]:
+            changes["research_scope"] = ""
     if (isinstance(proposal, ConversationProposal)
             and proposal.execution_type == "direct_reply" and proposal.actions
             and proposal.material_context_change and proposal.updates

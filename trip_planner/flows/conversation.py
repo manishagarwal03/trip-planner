@@ -12,7 +12,7 @@ from trip_planner.models.conversation import (
 )
 from trip_planner.services.conversation import (
     apply_context, resolve_route, prune_evidence, validate_discovery, validate_report,
-    supporting_findings, render_discovery, render_report, report_findings, render_direct_reply, merge_retained_report,
+    supporting_findings, retained_hotel_names, scoped_research_report, render_discovery, render_report, report_findings, render_direct_reply, merge_retained_report,
 )
 
 
@@ -28,7 +28,7 @@ from trip_planner.services.response_synthesis import safe_request, report_anchor
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
-from trip_planner.services.research_contract import guidance
+from trip_planner.services.research_contract import guidance, required_research
 
 
 class TurnState(BaseModel):
@@ -91,6 +91,7 @@ class ConversationFlow(Flow[TurnState]):
                                  for m in state.history[-4:]],
                 candidate_names=[f"{c.city_or_region}, {c.country}" for c in state.discoveries],
                 available_reports=list(state.reports),
+                retained_hotel_names=retained_hotel_names(state),
                 candidate_summaries=candidate_summaries(state.discoveries),
                 last_recommended_candidate=state.last_recommended_candidate,
                 message=self.state.message,
@@ -308,6 +309,9 @@ class ConversationFlow(Flow[TurnState]):
         for pending in blocked:
             if pending.action in originals:
                 pending.request = originals[pending.action].request
+                pending.research_scope = originals[pending.action].research_scope
+            elif len(self.state.decision.actions) == 1:
+                pending.research_scope = getattr(proposal, "research_scope", "")
         # A new request replaces pending intent. A purely conversational turn
         # does not execute a pending task or automatically cancel it.
         if self.state.resumed:
@@ -481,7 +485,19 @@ class ConversationFlow(Flow[TurnState]):
         successful_web_sections = 0
         incomplete = False
         for action in self.state.actions:
-            previous = [] if advisory else supporting_findings(state, action)
+            scope = getattr(self._proposal, "research_scope", "") or next(
+                (p.research_scope for p in self.state.resumed if p.action == action), "")
+            if len(self.state.actions) != 1 or (action, scope) not in {
+                    (Capability.HOTEL, "hotel_compare"), (Capability.ITINERARY, "budget_estimate")}:
+                scope = ""
+            names = retained_hotel_names(state) if scope == "hotel_compare" else []
+            if scope:
+                self.state.routing["research_scope"] = scope
+            if scope == "hotel_compare" and not names:
+                sections.append("I don't have a compatible retained hotel shortlist. Which properties would you like me to compare?")
+                incomplete = True
+                continue
+            previous = [] if advisory else supporting_findings(state, action, research_scope=scope)
             if action == Capability.ITINERARY and prior_days and not advisory:
                 previous += [Finding(title=f"Previous plan (reference only): day {day.day}",
                     detail=_brief(day.title + ": " + "; ".join(day.activities)
@@ -492,6 +508,8 @@ class ConversationFlow(Flow[TurnState]):
                     context=state.context, message=self.state.message,
                     pending_request=next((p.request for p in self.state.resumed if p.action == action), None),
                     previous_findings=previous,
+                    research_scope=scope,
+                    retained_hotel_names=names,
                     prior_candidates=[f"{c.city_or_region}, {c.country}" for c in self._prior_discoveries]
                         if action == Capability.DISCOVERY else [],
                     compare_previous_candidates=bool(action == Capability.DISCOVERY
@@ -511,7 +529,10 @@ class ConversationFlow(Flow[TurnState]):
                     # disabled on a degraded combined turn.
                     policy = (replace(policy, flights=False)
                               if self.state.routing.get("context_handled_inline") else LiveToolPolicy())
-                if provisional:
+                if provisional or (scope and not set(required_research(
+                        action, task_input.pending_request or task_input.message)) & {"flights", "places", "route"}):
+                    # No discretionary paid lookup for a rough estimate or comparison.
+                    # A specifically requested live lookup keeps its existing authorization/contract.
                     policy = LiveToolPolicy()
                 if policy.enabled and self._shared_lookups is not None:
                     report, session, metric = self._runtime.research_with_live_tools(
@@ -556,7 +577,11 @@ class ConversationFlow(Flow[TurnState]):
                 else:
                     prior_ids = {key for f in previous for key in f.evidence_ids}
                     report = validate_report(report, session, prior_ids, ctx=state.context)
-                    if action == Capability.ITINERARY and getattr(report, "days", []):
+                    report = scoped_research_report(report, scope, names)
+                    if scope:
+                        metric["research_scope"] = scope
+                        metric["retained_report_preserved"] = True
+                    if action == Capability.ITINERARY and not scope and getattr(report, "days", []):
                         prior_by_title = {f.title.casefold().strip(): f for f in previous}
                         def repeated(finding):
                             prior = prior_by_title.get(finding.title.casefold().strip())
@@ -568,7 +593,7 @@ class ConversationFlow(Flow[TurnState]):
                         if state.reports.get("visa") and not re.search(r"\b(?:visa|entry requirements|immigration)\b", self.state.message, re.I):
                             report.findings = [f for f in report.findings if not re.search(
                                 r"\b(?:visa|entry requirements|visa-free|immigration)\b", f.title, re.I)]
-                    if action == Capability.ITINERARY and not transient:
+                    if action == Capability.ITINERARY and not transient and not scope:
                         missing = missing_itinerary_places(report, state.context.places_of_interest,
                             require_days=bool(revision and prior_days) or bool(re.search(r"\bitinerary\b", self.state.message, re.I)))
                         if missing:
@@ -587,9 +612,11 @@ class ConversationFlow(Flow[TurnState]):
                                 else compact_report(action, display_report, footnotes,
                                     flight_only=action == Capability.TRANSPORT and flight_only_question(self.state.message),
                                     context=state.context, message=self.state.message))
-                    if transient and not advisory:
+                    if scope:
+                        rendered = rendered.replace("**Where to stay**", "**Comparing your shortlisted stays**", 1) if scope == "hotel_compare" else rendered.replace("**Suggested itinerary**", "**Estimated trip cost**", 1)
+                    if transient and not advisory and not scope:
                         state.reports.pop(action.value, None)
-                    elif not transient and not advisory:
+                    elif not transient and not advisory and not scope:
                         state.reports[action.value] = merge_retained_report(state.reports.get(action.value), report)
                 if transient:
                     # Append all current provider sources (and web sources) directly
@@ -606,8 +633,12 @@ class ConversationFlow(Flow[TurnState]):
                 if not transient:
                     result_labels, result_protected = report_anchors(report if action == Capability.DISCOVERY else display_report)
                     labels.extend(result_labels)
-                    if action == Capability.ITINERARY:
+                    if action == Capability.ITINERARY and not scope:
                         result_protected.extend(state.context.places_of_interest)
+                    if scope:
+                        result_protected.extend(report.limitations)
+                        # Preserve scoped decision facts through synthesis.
+                        result_protected.extend(f.detail for f in report.findings)
                     protected.extend(result_protected)
                     protected.extend(re.findall(r"Still to verify: [^\n]+?\.(?= |\n|$)", rendered))
                     if ((action == Capability.DISCOVERY and report.candidates)

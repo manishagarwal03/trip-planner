@@ -13,6 +13,14 @@ class ItineraryTask(ResearchTask):
     maps_calls = 0
     expected_output = 'A concise ItineraryReport with only relevant structured fields populated, up to ten generic findings if needed, evidence IDs, limitations and optional follow-up.'
     description = """
+When research_scope=budget_estimate, answer only the requested cost question
+using previous_findings. Keep days empty. Cover relevant categories (for a road
+trip, fuel/tolls/parking rather than flights), number of nights, group size and
+currency; make assumptions explicit. Distinguish source-reported prices from
+illustrative ranges, calculate totals consistently, compare to confirmed budget
+only when comparable. Do not request passports or repeat visa research; do not
+claim live prices. Search only a material missing cost fact, within the existing
+one-search budget. 
 Answer the requested activities, itinerary or trip-budget question, using supplied
 previous findings when relevant. Earlier research marked reference only for newly supplied dates is historical context: never use its prices, flight timings, availability, road access or entry status as current facts. Retain relevant geographic planning ideas, qualify them and reconfirm date-sensitive claims. Do not rerun every specialist. Keep every explicitly requested place in actual day activities or routes, including on revisions. Never silently replace a requested destination with a closer alternative. If impossible, explain the trade-off and ask for permission. Preserve itinerary_pace. For every plan with a total budget, provide a concise budget assessment covering flights, rooms, local transport, food and activities; distinguish illustrative allocations from researched estimates and disclose missing price data. Do not restate visa eligibility or driving law from weak sources; refer to prior specialist advice as preliminary. Prioritize the researched base city and regional journeys. For day-by-day
 plans, use the requested duration and reasonable pace. For budget questions,

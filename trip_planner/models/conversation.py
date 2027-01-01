@@ -179,6 +179,7 @@ class IntentFields(DomainModel):
     # A display request over retained research, not permission for a fresh lookup.
     retained_view: str = ""
     selected_candidate: str = ""
+    research_scope: str = ""
     reply: str = ""
     follow_up_question: str = ""
     # Flat scalar fields avoid the nested constrained grammar that previously
@@ -320,6 +321,7 @@ class IntentWireFields(DomainModel):
     # A display request over retained research, not permission for a fresh lookup.
     retained_view: str = ""
     selected_candidate: str = ""
+    research_scope: str = ""
     reply: str = ""
     follow_up_question: str = ""
     execution_type: ExecutionType
@@ -381,6 +383,7 @@ class PendingAction(DomainModel):
     question: str
     request: str
     candidate_limit: int = Field(default=3, ge=1, le=5)
+    research_scope: str = ""
 
 
 class ConversationState(DomainModel):
@@ -399,6 +402,7 @@ class RouterInput(TaskInput):
     recent_messages: list[Message]
     candidate_names: list[str]
     available_reports: list[str]
+    retained_hotel_names: list[str] = Field(default_factory=list)
     candidate_summaries: list[dict] = Field(default_factory=list)
     last_recommended_candidate: str | None = None
     message: str
@@ -460,6 +464,8 @@ class SpecialistInput(TaskInput):
     message: str
     previous_findings: list[Finding] = Field(default_factory=list)
     prior_candidates: list[str] = Field(default_factory=list)
+    research_scope: str = ""
+    retained_hotel_names: list[str] = Field(default_factory=list)
     compare_previous_candidates: bool = False
     pending_request: str | None = None
     candidate_limit: int = Field(default=3, ge=1, le=5)

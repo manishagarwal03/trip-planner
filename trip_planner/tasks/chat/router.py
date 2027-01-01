@@ -73,7 +73,20 @@ specialist/discovery with compare_previous_candidates=true:
 - "Only compare the hotels already listed" -> specialist/hotel,
   retained_view="recap", updates=[]; compare only retained findings and say
   when the requested differentiator was not recorded. No new research.
-All other requests leave retained_view and selected_candidate empty.
+- For a recommendation or comparison of existing hotels/resorts (including
+  "Which resort provides best value for money?"), use specialist/hotel with
+  research_scope="hotel_compare" and retained_view="". Use retained_hotel_names
+  as the exact shortlist. Only research missing differentiators for those
+  properties. Do not substitute new properties. If the user explicitly asks for
+  no new research, use recap above instead.
+- For an approximate total trip cost, expense breakdown, or budget estimate
+  ONLY, use specialist/itinerary with research_scope="budget_estimate".
+  Do not invoke complete, visa, hotel or transport. Use known trip facts and
+  retained findings; budget estimates are not a new itinerary. If the user asks
+  for a full itinerary as well, use normal itinerary instead.
+- COMPLETE is only for explicit end-to-end research. Never add visa to domestic
+  planning unless the user explicitly asked for entry/visa assistance.
+All other requests leave retained_view, selected_candidate and research_scope empty.
 Do not make fresh claims from retained information. A recommendation/comparison
 reuses the validated shortlist without rerunning discovery unless fresh evidence
 is explicitly requested or needed. Use context updates=[] for unchanged follow-ups;
