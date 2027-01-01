@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, WithJsonSchema, field_validator, model_validator
 from trip_planner.models.common import DomainModel
+from trip_planner.models.presentation import AdvisorPresentation
 from trip_planner.models.trip import TravellerGroup, TripConstraints, TripPreferences
 from trip_planner.models.research import ResearchEvidence
 from trip_planner.models.task_input import TaskInput
@@ -505,6 +506,7 @@ class SpecialistInput(TaskInput):
 
 class TurnResult(DomainModel):
     reply: str
+    presentation: AdvisorPresentation | None = None
     sources: list[dict[str, str]] = Field(default_factory=list)
     actions: list[Capability] = Field(default_factory=list)
     metrics: list[dict] = Field(default_factory=list)

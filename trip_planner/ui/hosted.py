@@ -276,6 +276,9 @@ def create_hosted_app(config=None, chat_factory=build_chat):
                             "actions": [a.value for a in result.actions],
                             "routing": safe_routing(result.routing),
                             "metrics": [safe_metric(m) for m in result.metrics]}
+                presentation = getattr(result, "presentation", None)
+                if presentation is not None:
+                    response["presentation"] = presentation.model_dump(mode="json")
                 if track:
                     after = snapshot(chat, full)
                     metadata["uncertain"] = bool(metadata.get("uncertain", True)) or _live_or_uncertain(response, before, after)

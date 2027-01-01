@@ -34,6 +34,10 @@ def safe_routing(routing):
         result["research_scope"] = routing["research_scope"]
     if routing.get("reference_outcome") in {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}:
         result["reference_outcome"] = routing["reference_outcome"]
+    if type(routing.get("presentation_table_count")) is int and 0 < routing["presentation_table_count"] <= 4:
+        result["presentation_table_count"] = routing["presentation_table_count"]
+    if type(routing.get("presentation_takeaway")) is bool:
+        result["presentation_takeaway"] = routing["presentation_takeaway"]
     for k in _ROUTING_LISTS:
         if isinstance(routing.get(k), list):
             result[k] = [v for v in routing[k] if isinstance(v, str)]

@@ -22,7 +22,7 @@ FLAGS = ("failed", "research_reused", "context_handled_inline", "live_content_us
          "budget_estimate_complete")
 ROUTING_FLAGS = ("intent_guard_used", "context_extraction_failed", "context_optional_fallback",
                  "context_extraction_required", "context_extraction_performed",
-                 "context_handled_inline", "research_reused", "lookup_rejected", "origin_country_researched")
+                 "context_handled_inline", "research_reused", "lookup_rejected", "origin_country_researched", "presentation_takeaway")
 
 def safe_metrics(metrics):
     # Strict allowlist: no arbitrary model-produced strings, source IDs,
@@ -40,7 +40,7 @@ def safe_metrics(metrics):
                              ("synthesis_reason", {"input_too_long","draft_contains_link","provider_error",
                                  "invalid_response","invalid_json","invalid_schema","invalid_presentation","citation_mismatch",
                                  "new_numeric_claim","missing_or_reordered_label","missing_qualification",
-                                 "unexpected_alternative","restricted_or_incomplete","deterministic_budget","deterministic_retained"}),
+                                 "unexpected_alternative","invalid_table_marker","missing_takeaway","restricted_or_incomplete","deterministic_budget","deterministic_retained"}),
                              ("research_contract_status", {"complete","incomplete"}),
                              ("budget_assessment", {"unknown","exceeds","within_estimate","may_exceed"}),
                              ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
@@ -66,6 +66,8 @@ def safe_routing(routing):
                          ("synthesis_status", {"applied","fallback","skipped"})):
         if routing.get(key) in allowed:
             out[key] = routing[key]
+    if type(routing.get("presentation_table_count")) is int and 0 < routing["presentation_table_count"] <= 4:
+        out["presentation_table_count"] = routing["presentation_table_count"]
     # Expected context fields are available via the evaluated checks, not
     # arbitrary field/rejection text from a model.
     for key in ("rejected_updates", "applied_fields", "blocked", "invalidated_reports"):

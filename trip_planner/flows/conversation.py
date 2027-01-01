@@ -25,6 +25,7 @@ from trip_planner.services.conversation_presentation import (
     missing_itinerary_places, protect_itinerary_budget, retained_hotel_transport_fallback,
 )
 from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations, advisor_question
+from trip_planner.services.advisor_presentation import project_tables
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
@@ -75,6 +76,7 @@ class ConversationFlow(Flow[TurnState]):
         self._live_policy = live_policy or LiveToolPolicy()
         self._shared_lookups = shared_lookups
         self._display_reply = None
+        self._presentation = None
         self._prior_discoveries = []
         self._prior_itinerary = conversation.reports.get("itinerary")
         self._reference_outcome = ""
@@ -394,7 +396,8 @@ class ConversationFlow(Flow[TurnState]):
                 and record_only_request(self.state.message)):
             question = None
         if not self.state.questions and self.state.routing.get("execution_type") != "clarification":
-            question = advisor_question(question, self.state.message, self.state.conversation.history)
+            question = advisor_question(question, self.state.message, self.state.conversation.history,
+                                        context=self.state.conversation.context)
         self.state.reply = strip_citations(render_direct_reply(reply, question))
 
     def _present_research(self, draft, footnotes, *, labels=(), protected=(),
@@ -402,12 +405,13 @@ class ConversationFlow(Flow[TurnState]):
                           eligible=True, skip_reason="restricted_or_incomplete", fallback_draft=None):
         """One optional LLM call over only the validated web-generated draft."""
         state = self.state.conversation
+        source_draft = draft
         answer = fallback_draft if fallback_draft is not None else draft
         final_question = question or fallback_question
         synthesize = getattr(self._runtime, "synthesize", None)
         # Fail closed if a live lookup was attempted, even if it failed or the
         # session was not returned. Do not send any provider content again.
-        eligible = (eligible and not any(e.kind not in {"search", "extract"}
+        web_safe = (not any(e.kind not in {"search", "extract"}
                                          for e in state.evidence)
                     and not any(m.get("live_content_used") or m.get("agent_live_calls")
                                 or m.get("agent_live_failures") or m.get("failed")
@@ -415,13 +419,22 @@ class ConversationFlow(Flow[TurnState]):
                                 or any(m.get("tool_calls", {}).get(k)
                                        for k in ("maps", "route", "places", "flights", "matrix"))
                                 for m in self.state.metrics))
+        # Deterministic cost/retained responses can use the same layout while
+        # retaining their existing no-synthesis rule. Never project provider
+        # content, incomplete research or an explicit conservative fallback.
+        if web_safe and fallback_draft is None and not self.state.routing.get("context_extraction_failed") and (
+                eligible or skip_reason in {"deterministic_budget", "deterministic_retained"}):
+            draft, self._presentation = project_tables(draft, labels)
+            answer = draft
+        eligible = eligible and web_safe
+        tables = self._presentation.tables if self._presentation else []
         if callable(synthesize) and eligible and draft.strip():
             # Every anchor comes from the already rendered validated facts.
             # Do not require text from a report field omitted by that renderer.
             normalized = lambda s: " ".join(s.casefold().split())
-            protected = [x for x in protected if normalized(x) in normalized(draft)]
+            protected = [x for x in protected if normalized(strip_citations(x)) in normalized(strip_citations(source_draft))]
             request = safe_request(state, self.state.message, draft, labels, protected,
-                                   required_question=question or "", forbidden=forbidden)
+                                   required_question=question or "", forbidden=forbidden, fixed_tables=tables)
             try:
                 result, metric = synthesize(request)
             except Exception:
@@ -433,6 +446,13 @@ class ConversationFlow(Flow[TurnState]):
             if result is not None:
                 answer, proposed_question = result
                 final_question = question or proposed_question
+                # Defensive parity even for custom runtime implementations.
+                if any(answer.count(t.markdown()) != 1 for t in tables):
+                    answer = draft
+                    self.state.routing["synthesis_status"] = "fallback"
+                    metric["synthesis_status"] = "fallback"
+                    metric["synthesis_reason"] = "invalid_table_marker"
+                    final_question = question or fallback_question
         else:
             self.state.routing["synthesis_status"] = "skipped"
             if callable(synthesize):
@@ -441,7 +461,13 @@ class ConversationFlow(Flow[TurnState]):
                     "elapsed_seconds":0.0})
         self.state.sources = footnotes.source_items()
         if not question:
-            final_question = advisor_question(final_question, self.state.message, state.history)
+            final_question = advisor_question(final_question, self.state.message, state.history,
+                                              context=state.context,
+                                              completed_actions=self.state.actions if (tables and any(t.kind == "itinerary" for t in tables)) else ())
+        if tables:
+            self.state.routing["presentation_table_count"] = len(tables)
+            self.state.routing["presentation_takeaway"] = bool(re.search(
+                r"(?im)^\*\*(?:Bottom line|My pick|My advice):", answer))
         return "\n\n".join(x for x in (strip_citations(answer), final_question) if x)
 
     @listen("specialist_research")
@@ -769,6 +795,11 @@ class ConversationFlow(Flow[TurnState]):
                 if not transient:
                     result_labels, result_protected = report_anchors(report if action == Capability.DISCOVERY else display_report)
                     labels.extend(result_labels)
+                    if scope == "hotel_compare" and not single_value:
+                        # Match only retained hotel names; not model-invented
+                        # finding titles, and never turn a single pick into a list.
+                        labels.extend(h.name for h in state.reports["hotel"].hotels
+                                      if f"**{h.name}**" in rendered)
                     if action == Capability.HOTEL and not scope and state.context.constraints.total_budget:
                         result_protected.extend(hotel_budget_findings([h], state.context)[0].detail
                             for h in getattr(report, "hotels", []) if h.estimated_nightly_price is not None and h.price_basis)
@@ -891,6 +922,7 @@ class TripConversation:
                                    Message(role="assistant", text=flow.state.reply)])
         self.state.history = self.state.history[-12:]
         return TurnResult(reply=flow._display_reply or flow.state.reply, sources=flow.state.sources, actions=flow.state.actions,
+                          presentation=flow._presentation,
                           routing=flow.state.routing, metrics=flow.state.metrics + [{
                               "stage": "turn", "elapsed_seconds": round(perf_counter() - started, 3),
                           }])

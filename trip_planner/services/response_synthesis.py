@@ -15,6 +15,8 @@ from trip_planner.models.plan import ItineraryReport
 from trip_planner.models.transportation import TransportationReport
 from trip_planner.models.visa import VisaResearchReport
 from trip_planner.services.conversation import report_findings
+from trip_planner.models.presentation import PresentationTable
+from trip_planner.services.advisor_presentation import restore_tables, table_markers
 
 
 MAX_INPUT_CHARS = 24000
@@ -93,6 +95,14 @@ which identifies the grounded choice, practical next step or key trade-off.
 Do NOT introduce a new fact, repeat the entire list, or make uncertain claims
 sound confirmed in the takeaway. For a simple short answer where a summary
 would simply repeat the answer, omit it. Keep the takeaway inside answer.
+When fixed_tables are supplied, each [[TABLE_n]] is an immutable table.
+Return each marker once, on its own line, in the supplied order, with blank
+lines before and after; do not reproduce, simplify or rewrite its rows.
+Use the surrounding prose only for a direct answer or useful trade-off and
+one short closing takeaway as the last paragraph (under 450 characters).
+Leave a blank line before it. Avoid repeating the rows in prose. If required
+labels or text are already present inside a fixed table they are preserved
+by the application; do not repeat them unless needed for the opening answer.
 Do not append questions inside answer; use follow_up_question exclusively.
 Default to no optional follow-up. Ask one short question only if it genuinely
 helps the traveller take the next step or resolve a material uncertainty.
@@ -136,7 +146,7 @@ def optional_follow_up_allowed(message):
         r"(?:do not|don't) ask (?:any |more )?questions)\b", message, re.I))
 
 
-def advisor_question(question, message, history=()):
+def advisor_question(question, message, history=(), *, context=None, completed_actions=()):
     """Drop optional closing/repeated questions without touching prerequisites."""
     if not question or not optional_follow_up_allowed(message):
         return ""
@@ -144,6 +154,25 @@ def advisor_question(question, message, history=()):
     normalized = lambda t: " ".join(re.findall(r"\w+", t.casefold()))
     key = normalized(q)
     if not key or re.fullmatch(r"(?:is there )?(?:anything else|any other questions)(?: i can help(?: you)? with)?[?!. ]*", q, re.I):
+        return ""
+    # Only suppress straightforward optional requests for already-known
+    # fields. Questions about a new or more specific choice stay eligible.
+    ctx = context or {}
+    if hasattr(ctx, "model_dump"):
+        ctx = ctx.model_dump(mode="json")
+    known_patterns = (
+        (bool(ctx.get("start_date") and ctx.get("return_date")), r"(?:what (?:are|will be) (?:your |the )?(?:specific |exact )?(?:travel )?dates|when (?:are|will) you (?:travel|travelling|traveling))"),
+        (bool(ctx.get("duration_days")), r"how many days (?:are you|will you|do you|would you)"),
+        (bool(ctx.get("party_size") or ((ctx.get("travellers") or {}).get("adults") is not None and (ctx.get("travellers") or {}).get("children_count") is not None)), r"how many (?:people|travellers|travelers|adults and children)"),
+        (bool((ctx.get("constraints") or {}).get("total_budget")), r"what is your (?:total |overall |trip )?budget"),
+        (bool(ctx.get("origin")), r"where (?:are you|will you be) (?:travelling|traveling|departing|starting) from"),
+        (bool(ctx.get("destination")), r"where (?:would you like|do you want|are you planning) to (?:go|travel)"),
+    )
+    if any(known and re.match(pattern, q, re.I) for known, pattern in known_patterns):
+        return ""
+    action_names = {getattr(a, "value", a) for a in completed_actions}
+    if "itinerary" in action_names and re.fullmatch(
+            r"(?:Would you like (?:me to |help (?:with )?)|Shall I |Should I )(?:create|build|plan|draft|structure) (?:a |your |the )?(?:[\w-]+ )?(?:daily |day-by-day )?itinerary[? ]*", q, re.I):
         return ""
     for m in list(history)[-4:]:
         if m.role == "assistant" and key in normalized(m.text):
@@ -171,15 +200,21 @@ class SynthesisRequest:
     required_question: str = ""
     forbidden_labels: list[str] = field(default_factory=list)
     optional_follow_up_allowed: bool = True
+    fixed_tables: list[PresentationTable] = field(default_factory=list)
 
     def payload(self):
         # Bounded user history, never assistant/provider response history.
         # Do not clip the draft or protected facts: oversized inputs fall back.
+        draft = strip_citations(self.grounded_draft)
+        markers = table_markers(self.fixed_tables)
+        for marker, table in markers.items():
+            draft = draft.replace(table, marker, 1)
         return json.dumps({
             "latest_message": self.latest_message,
             "confirmed_context": self.context,
             "recent_user_messages": self.recent_user_messages,
-            "grounded_draft": strip_citations(self.grounded_draft),
+            "grounded_draft": draft,
+            **({"fixed_tables": markers} if markers else {}),
             "required_labels": self.required_labels,
             "required_text": [strip_citations(x) for x in self.required_text],
             "forbidden_labels": self.forbidden_labels,
@@ -188,7 +223,7 @@ class SynthesisRequest:
         }, ensure_ascii=False, default=str)
 
 
-def safe_request(state, message, draft, labels=(), protected=(), *, required_question="", forbidden=()):
+def safe_request(state, message, draft, labels=(), protected=(), *, required_question="", forbidden=(), fixed_tables=()):
     # Exclude prior assistant text and reports other than the validated current
     # draft. The context is user-confirmed and the same data used by specialists.
     context = state.context.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
@@ -201,6 +236,7 @@ def safe_request(state, message, draft, labels=(), protected=(), *, required_que
         required_question=required_question or "",
         forbidden_labels=list(dict.fromkeys(forbidden)),
         optional_follow_up_allowed=optional_follow_up_allowed(message),
+        fixed_tables=list(fixed_tables),
     )
 
 
@@ -292,7 +328,15 @@ def validate_response(raw, request):
     if request.required_question or not request.optional_follow_up_allowed:
         question = ""
     else:
-        question = advisor_question(question, request.latest_message)
+        question = advisor_question(question, request.latest_message, context=request.context)
+    if request.fixed_tables:
+        # For structured answers require a closing takeaway, not a heading
+        # elsewhere in the answer or another long paragraph after it.
+        closing = answer.rsplit("\n\n", 1)[-1].strip()
+        if len(closing) > 450 or not re.fullmatch(
+                r"\*\*(?:Bottom line|My pick|My advice):\*\* [^\n]+", closing, re.I):
+            raise ValueError("missing_takeaway")
+    answer = restore_tables(answer, request.fixed_tables)
     draft_ids = set(_CITATIONS.findall(request.grounded_draft))
     answer_ids = set(_CITATIONS.findall(answer))
     if not answer_ids <= draft_ids:

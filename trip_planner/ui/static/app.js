@@ -79,6 +79,7 @@ function rich(node, value) {
     }
     list = null;
     const block = heading ? el("h" + Math.max(2, Math.min(4,heading[1].length))) : el("p");
+    if (/^\*\*(?:Bottom line|My pick|My advice):\*\*/i.test(clean)) block.classList.add("advisor-takeaway");
     inline(block, heading ? heading[2] : line); node.append(block);
   }
 }

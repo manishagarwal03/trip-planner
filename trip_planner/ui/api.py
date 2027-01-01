@@ -135,6 +135,9 @@ def create_app(chat, *, port=8765, models=None, recorder=None):
                     "actions": [a.value for a in result.actions],
                     "routing": safe_routing(result.routing),
                     "metrics": [safe_metric(m) for m in result.metrics]}
+            presentation = getattr(result, "presentation", None)
+            if presentation is not None:
+                response["presentation"] = presentation.model_dump(mode="json")
             record_turn(payload.message, perf_counter() - started, result=response,
                         before=before, after=recording_snapshot())
             return response
