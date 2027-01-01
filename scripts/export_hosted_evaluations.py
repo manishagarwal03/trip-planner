@@ -6,6 +6,8 @@ from pathlib import Path
 from collections import defaultdict
 from secrets import token_hex
 
+from dotenv import load_dotenv
+
 from trip_planner.ui.hosted_store import RedisREST
 from trip_planner.ui.hosted_evaluation import EvaluationStore, summarize, utcnow
 
@@ -52,6 +54,14 @@ def main():
     args = parser.parse_args()
     if not args.confirm_local_retention:
         parser.error("Confirm permission to export retained evaluation records locally.")
+    # Load project-root configuration without overriding explicit shell settings.
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    required = ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "TRIP_SESSION_KEY")
+    missing = [name for name in required if not os.getenv(name, "").strip()]
+    if missing:
+        parser.exit(1, "Missing required environment variables: " + ", ".join(missing)
+                    + ". Configure them in .env or your shell.\n")
+
     try:
         store = EvaluationStore(RedisREST(os.environ["UPSTASH_REDIS_REST_URL"],
                                            os.environ["UPSTASH_REDIS_REST_TOKEN"]),
