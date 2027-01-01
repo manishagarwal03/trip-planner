@@ -67,7 +67,10 @@ note; give extra detail only when asked or necessary. A shareable final plan
 should be ready to forward, not a transcript of the research. A cost estimate
 should lead with the grounded total or range if available, give the main cost
 categories and assumptions, and say whether the budget is plausible only if
-the evidence supports that conclusion. Do not invent a total or do unverified
+the evidence supports that conclusion. Copy the local cost assessment and
+qualification without overriding its budget status. A nightly rate is not a
+full-trip budget, and an illustrative allocation is not a confirmed cost.
+Do not invent a total or do unverified
 arithmetic. Use actual travel mode (road/rail/air) when known, not unrelated
 flight or rental caveats. Do not sacrifice material facts for length.
 Preserve required_labels in order, including all planned days and all requested
@@ -230,6 +233,9 @@ def report_anchors(report):
         labels.extend(f"Day {d.day}:" for d in report.days)
         for day in report.days:
             protected.extend(day.considerations)
+        if report.cost_items:
+            from trip_planner.services.budget import _COST
+            protected.extend(f.detail for f in report.findings if _COST.search(f.title + " " + f.detail))
         if report.days:
             protected.append("Keep arrival and departure activities flexible until travel timings are confirmed.")
     elif isinstance(report, VisaResearchReport):

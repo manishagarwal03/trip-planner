@@ -23,6 +23,10 @@ driving durations without relevant route evidence. For road-based discovery
 use estimated_drive_hours and drive_evidence_ids only if a retrieved source explicitly
 supports the origin-to-candidate road journey. Leave unknown durations null. Apply
 travel_scope using origin_country; do not treat a driving limit as a flight limit.
+When origin_country is absent and geographic scope matters, use existing
+search budget to retrieve a source explicitly qualifying the origin city and
+country (e.g., a route guide identifying the origin city, state, country).
+Never guess the user's origin country from the candidate list.
 If compare_previous_candidates=true,
 compare ONLY prior_candidates (exact city/region and country names), and use
 rank the best provisional fit first, based on the latest comparison criteria.

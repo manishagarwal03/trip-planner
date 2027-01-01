@@ -322,6 +322,7 @@ def validate_context_rows(proposal, message, *, context=None, unchanged=None):
     return ContextExtraction(updates=accepted), rejected
 
 
+
 def merge_additive_review_rows(initial, reviewed, accepted_fields, current_date, pending_fields=()):
     """Merge newly grounded list values, never overwrite an accepted scalar.
 
@@ -355,8 +356,33 @@ def merge_additive_review_rows(initial, reviewed, accepted_fields, current_date,
     return ContextExtraction(updates=rows)
 
 
+def explicit_final_recap(message):
+    """Exact standalone summary request; not a general natural-language router."""
+    return bool(re.fullmatch(
+        r"\s*(?:please )?(?:(?:give|show|send|write|prepare|create) (?:me )?(?:a |the )?"
+        r"(?:concise |short |brief )?final (?:trip plan|itinerary|summary)"
+        r"|summari[sz]e (?:our|my|the) (?:final )?(?:trip plan|itinerary))"
+        r"(?: (?:that )?I can (?:share|send|forward) (?:with|to) (?:my |our )?(?:wife|husband|spouse|partner|family|friends?|parents?|children|team))?"
+        r"[.!? ]*\s*", message, re.I))
+
+
 def normalize_retained_proposal(proposal, task_input):
     """Repair a model-selected display intent, never authorize fresh research."""
+    # Explicit share-ready recap of an unchanged retained itinerary. Repair
+    # only this narrow display request; never authorize a lookup or drop edits.
+    if (explicit_final_recap(task_input.message)
+            and "itinerary" in task_input.available_reports
+            and not task_input.pending_actions and not proposal.updates
+            and not proposal.material_context_change and not proposal.resume_pending
+            and not proposal.replace_trip_location
+            and not (proposal.tool_name or proposal.tool_arguments or proposal.response_mode)
+            and proposal.execution_type != ExecutionType.TOOL
+            and proposal.actions in ([], [Capability.ITINERARY], [Capability.COMPLETE])):
+        return proposal.model_copy(update={
+            "actions": [Capability.ITINERARY], "execution_type": ExecutionType.SPECIALIST,
+            "retained_view": "recap", "intent_quote": task_input.message,
+            "research_scope": "", "compare_previous_candidates": False,
+            "selected_candidate": "", "reply": "", "follow_up_question": ""})
     # An explicit no-new-research boundary wins over a contradictory
     # model route. This is a narrow user instruction, not a general intent parser.
     if (re.search(r"\bonly compare (?:the )?hotels (?:already|previously) listed\b",

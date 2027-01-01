@@ -3,6 +3,7 @@ from trip_planner.models.specialist import SpecialistReport
 from pydantic import Field
 
 from trip_planner.models.common import DomainModel
+from trip_planner.models.budget import TripCostItem
 from trip_planner.models.trip import TripRequest
 from trip_planner.models.destination import (
     DestinationRecommendation,
@@ -36,3 +37,4 @@ class ItineraryDay(DomainModel):
 class ItineraryReport(SpecialistReport):
     report_type: Literal["itinerary"] = "itinerary"
     days: list[ItineraryDay] = Field(default_factory=list)
+    cost_items: list[TripCostItem] = Field(default_factory=list)

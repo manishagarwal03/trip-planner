@@ -19,11 +19,15 @@ missing price/amenity facts for those exact properties, never look for alternati
 Return the decision first in findings: one provisional preference-based choice
 and why, or explicitly say why a ranking cannot be established. Do not assert
 best value without comparable price basis and inclusions; distinguish best fit
-from best value. No new properties or recommended areas. For this mode, put the
-comparison and recommendation in findings only, with supporting evidence IDs.
+from best value. No new properties or recommended areas. For this mode, return the same named properties in hotels with typed
+estimated_nightly_price, price_basis and price_evidence_ids when supported.
+Missing price is null. Do not claim the total trip budget fits on the basis of
+a nightly room rate; the application computes accommodation expense and budget
+remaining, not booking feasibility. Findings may explain non-price differences,
+but must not invent totals or a confirmed ranking.
 Answer the accommodation question only, focusing on the city specified in the latest message or base_city. For named properties, use focused web searches before asserting amenities. Suggest a few suitable areas or named
 properties when relevant, supported by retrieved sources. Match family size,
-preferences and budget when known. No booking inventory or real-time hotel
+preferences and budget when known. Never assert the entire trip fits from an accommodation rate alone; note non-room trip costs remain unknown. No booking inventory or real-time hotel
 pricing provider is connected; never claim availability or exact current fares.
 If exact dates matter, ask or provide provisional options.
 For named hotels populate hotels (at most three); use recommended_areas for area suggestions, findings for general questions. Do not repeat the same facts in findings. Unknown amenities remain null. Price requires a retrieved source and a clear price_basis; leave price null otherwise. Never imply live availability. Use maps_experience_places when available and useful for public hotel discovery, and maps_experience_route for a meaningful transfer comparison. Verify amenities using focused sources when material.

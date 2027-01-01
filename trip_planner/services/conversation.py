@@ -17,6 +17,7 @@ from trip_planner.services.visa_authority import official_entry_source, authorit
 def prune_evidence(state: ConversationState) -> None:
     keep = {eid for c in state.discoveries for eid in
             c.evidence_ids + c.duration_evidence_ids + c.nonstop_evidence_ids + c.drive_evidence_ids}
+    keep.update(state.origin_country_evidence_ids)
     for report in state.reports.values():
         for item in report_findings(report):
             keep.update(item.evidence_ids)
@@ -129,6 +130,8 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
     if clear_discovery and state.discoveries:
         state.discoveries.clear()
         removed.append("discovery")
+    if changed & {"origin", "origin_country"}:
+        state.origin_country_evidence_ids = []
     state.context = new_context
     prune_evidence(state)
     return removed
@@ -492,6 +495,8 @@ def validate_report(report: SpecialistReport, session: ResearchSession,
         if not report.entry_requirements or all(e.status == "unresolved" for e in report.entry_requirements):
             report.limitations.insert(0, "No sufficiently clear official extracted source supports a definitive entry requirement; eligibility remains unresolved.")
     elif isinstance(report, ItineraryReport):
+        for item in report.cost_items:
+            item.evidence_ids = clean(item.evidence_ids)
         seen = set()
         days = []
         for day in sorted(report.days, key=lambda item: item.day):

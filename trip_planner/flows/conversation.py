@@ -29,6 +29,8 @@ from trip_planner.services.direct_lookup import DirectLookupSession, parse_looku
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
 from trip_planner.services.live_research import LiveToolPolicy
 from trip_planner.services.research_contract import guidance, required_research
+from trip_planner.services.budget import normalize_itinerary_costs, safe_hotel_comparison, cost_findings, assess_costs, hotel_budget_findings
+from trip_planner.services.geographic_resolution import researched_origin_country
 
 
 class TurnState(BaseModel):
@@ -441,6 +443,10 @@ class ConversationFlow(Flow[TurnState]):
                     protected = ["These are provisional options; exact availability and total trip cost are not confirmed."]
                 elif self._proposal.retained_view == "recap":
                     retained_report = state.reports[self.state.actions[0].value]
+                    if self.state.actions[0] == Capability.ITINERARY:
+                        from trip_planner.services.structured_output import explicit_final_recap
+                        if explicit_final_recap(self.state.message):
+                            retained_report = normalize_itinerary_costs(retained_report, state.context)
                     labels, protected = report_anchors(retained_report)
                     protected.append("Here is the earlier research, not a fresh lookup.")
                     if self.state.actions[0] == Capability.HOTEL:
@@ -487,6 +493,7 @@ class ConversationFlow(Flow[TurnState]):
         live_used = False
         successful_web_sections = 0
         incomplete = False
+        deterministic_cost_response = False
         for action in self.state.actions:
             scope = getattr(self._proposal, "research_scope", "") or next(
                 (p.research_scope for p in self.state.resumed if p.action == action), "")
@@ -563,6 +570,16 @@ class ConversationFlow(Flow[TurnState]):
                 if not transient:
                     footnotes.add_evidence(session.evidence.values())
                 if action == Capability.DISCOVERY:
+                    # Only explicitly qualified origin geography from this web
+                    # discovery; never infer country from candidate destinations.
+                    if not transient and not advisory and not task_input.compare_previous_candidates and not state.reports:
+                        country, refs = researched_origin_country(state.context, session)
+                        if country:
+                            state.context.origin_country = country
+                            state.origin_country_evidence_ids = refs
+                            self.state.routing["origin_country_researched"] = True
+                            metric["origin_country_researched"] = True
+                            footnotes.cite(refs)
                     report = validate_discovery(report, state.context, session,
                                                 self.state.decision.candidate_limit,
                                                 comparison_candidates=self._prior_discoveries
@@ -580,7 +597,23 @@ class ConversationFlow(Flow[TurnState]):
                 else:
                     prior_ids = {key for f in previous for key in f.evidence_ids}
                     report = validate_report(report, session, prior_ids, ctx=state.context)
+                    validated_report = report
                     report = scoped_research_report(report, scope, names)
+                    if scope == "hotel_compare" and state.context.constraints.total_budget:
+                        # Scope validation above is still mandatory. Rebuild the
+                        # cost comparison using typed validated prices, not prose.
+                        prior_hotels = state.reports["hotel"].hotels
+                        comparison = safe_hotel_comparison(validated_report, prior_hotels, state.context)
+                        report = report.model_copy(update={"findings": comparison.findings})
+                    if action == Capability.ITINERARY and hasattr(report, "cost_items"):
+                        report = normalize_itinerary_costs(report, state.context,
+                                                           budget_only=scope == "budget_estimate")
+                        if scope == "budget_estimate" or getattr(report, "cost_items", None):
+                            assessment = assess_costs(report.cost_items, state.context.constraints.total_budget)
+                            metric["budget_assessment"] = assessment.status if assessment else "unknown"
+                            metric["budget_estimate_complete"] = bool(assessment and assessment.complete)
+                    if scope == "budget_estimate" or (scope == "hotel_compare" and state.context.constraints.total_budget):
+                        deterministic_cost_response = True
                     if scope:
                         metric["research_scope"] = scope
                         metric["retained_report_preserved"] = True
@@ -636,8 +669,13 @@ class ConversationFlow(Flow[TurnState]):
                 if not transient:
                     result_labels, result_protected = report_anchors(report if action == Capability.DISCOVERY else display_report)
                     labels.extend(result_labels)
+                    if action == Capability.HOTEL and not scope and state.context.constraints.total_budget:
+                        result_protected.extend(hotel_budget_findings([h], state.context)[0].detail
+                            for h in getattr(report, "hotels", []) if h.estimated_nightly_price is not None and h.price_basis)
                     if action == Capability.ITINERARY and not scope:
                         result_protected.extend(state.context.places_of_interest)
+                        if getattr(report, "cost_items", None):
+                            result_protected.extend(f.detail for f in cost_findings(report.cost_items, state.context))
                     if scope:
                         result_protected.extend(report.limitations)
                         # Preserve scoped decision facts through synthesis.
@@ -677,7 +715,9 @@ class ConversationFlow(Flow[TurnState]):
                 draft, footnotes, labels=labels, protected=protected, question=question,
                 fallback_question=fallback_question,
                 eligible=bool(successful_web_sections and not incomplete and not advisory
-                              and not self.state.routing.get("context_extraction_failed")),
+                              and not self.state.routing.get("context_extraction_failed")
+                              and not deterministic_cost_response),
+                skip_reason="deterministic_budget" if deterministic_cost_response else "restricted_or_incomplete",
             )
         prune_evidence(state)
 

@@ -75,6 +75,11 @@ specialist/discovery with compare_previous_candidates=true:
 - Only for an explicit recap of an unchanged retained transport, hotel or
   itinerary report (not fresh facts, new questions, visa or requested revision):
   specialist with matching capability and retained_view="recap".
+- "Give me a concise final trip plan that I can share with my wife" with an
+  available itinerary: execution_type="specialist", actions=["itinerary"],
+  retained_view="recap", updates=[], material_context_change=false, exact
+  intent_quote; reply="", follow_up_question="", no tool or scope.
+  Summaries reuse the retained plan; never combine direct_reply with actions.
 - "Only compare the hotels already listed" -> specialist/hotel,
   retained_view="recap", updates=[]; compare only retained findings and say
   when the requested differentiator was not recorded. No new research.

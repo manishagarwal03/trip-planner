@@ -18,10 +18,11 @@ NUMERIC = ("elapsed_seconds", "structured_attempts", "failed_structured_attempts
            "evidence_count", "provider_attempts", "synthesis_attempts",
            "input_payload_chars", "instruction_chars")
 FLAGS = ("failed", "research_reused", "context_handled_inline", "live_content_used",
-         "research_recovery_failed", "retained_report_preserved")
+         "research_recovery_failed", "retained_report_preserved", "origin_country_researched",
+         "budget_estimate_complete")
 ROUTING_FLAGS = ("intent_guard_used", "context_extraction_failed", "context_optional_fallback",
                  "context_extraction_required", "context_extraction_performed",
-                 "context_handled_inline", "research_reused", "lookup_rejected")
+                 "context_handled_inline", "research_reused", "lookup_rejected", "origin_country_researched")
 
 def safe_metrics(metrics):
     # Strict allowlist: no arbitrary model-produced strings, source IDs,
@@ -39,8 +40,9 @@ def safe_metrics(metrics):
                              ("synthesis_reason", {"input_too_long","draft_contains_link","provider_error",
                                  "invalid_response","invalid_json","invalid_schema","invalid_presentation","citation_mismatch",
                                  "new_numeric_claim","missing_or_reordered_label","missing_qualification",
-                                 "unexpected_alternative","restricted_or_incomplete"}),
+                                 "unexpected_alternative","restricted_or_incomplete","deterministic_budget"}),
                              ("research_contract_status", {"complete","incomplete"}),
+                             ("budget_assessment", {"unknown","exceeds","within_estimate","may_exceed"}),
                              ("research_scope", {"hotel_compare", "budget_estimate"}),
                              ("status", {"ok","empty","partial","error","failed","denied","unavailable","invalid_arguments"})):
             if m.get(key) in allowed:

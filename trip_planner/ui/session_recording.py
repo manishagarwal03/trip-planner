@@ -104,6 +104,7 @@ def capture_state(state, budget, *, include_content=False):
     return {
         "context": _clean(state.context.model_dump(mode="json")),
         "history_count": len(state.history),
+        "origin_country_source_count": len(state.origin_country_evidence_ids),
         "pending_actions": [
             {"action": p.action.value, "required_field": p.required_field,
              "candidate_limit": p.candidate_limit}
@@ -170,6 +171,21 @@ def _live_or_uncertain(result, before, after):
     return False
 
 
+def request_outcome(result):
+    """Execution-based outcome, not factual accuracy or user satisfaction."""
+    if result is None:
+        return "execution_failed"
+    metrics = result.get("metrics", [])
+    routing = result.get("routing", {})
+    if any(m.get("research_contract_status") == "incomplete" or m.get("budget_estimate_complete") is False for m in metrics):
+        return "partial_or_incomplete"
+    if (any(m.get("failed") for m in metrics) or routing.get("context_extraction_failed")):
+        return "handled_failure"
+    if routing.get("execution_type") == "clarification" or routing.get("blocked") or result.get("pending"):
+        return "clarification_or_pending"
+    return "completed_unverified"
+
+
 class SessionRecorder:
     """One recorder per local UI process. Caller serializes all operations."""
 
@@ -204,6 +220,7 @@ class SessionRecorder:
             self.redacted = 0
             self.incomplete = 0
             self.handled_failures = 0
+            self.outcomes = Counter()
             self.synthesis_fallbacks = 0
             self.budget = {}
             _write(self.path / "conversation.md",
@@ -228,6 +245,8 @@ class SessionRecorder:
             return
         self.turns += 1
         self.elapsed += elapsed
+        outcome = request_outcome(result)
+        self.outcomes[outcome] += 1
         self.live_or_uncertain_seen |= _live_or_uncertain(result, before, after)
         full = self.research_retention_confirmed and not self.live_or_uncertain_seen
         if not full:
@@ -235,7 +254,8 @@ class SessionRecorder:
         row = {"turn": self.turns, "timestamp": _now().isoformat(),
                "elapsed_seconds": round(elapsed, 3),
                "prompt": _test_text(message), "state_before": before, "state_after": after,
-               "report_content_mode": "permitted_generated" if full else "metadata_only"}
+               "report_content_mode": "permitted_generated" if full else "metadata_only",
+               "request_outcome": outcome}
         if result is None:
             self.failures += 1
             # Failed turn may already have consumed provider data.
@@ -306,6 +326,7 @@ class SessionRecorder:
                 "turn_records": "turns/turn_*.json",
                 "research_incomplete_turns": self.incomplete,
                 "handled_failed_turns": self.handled_failures,
+                "request_outcomes": dict(self.outcomes),
                 "synthesis_fallback_turns": self.synthesis_fallbacks,
                 "elapsed_seconds": round(self.elapsed, 3),
                 "reported_token_usage": dict(self.usage),

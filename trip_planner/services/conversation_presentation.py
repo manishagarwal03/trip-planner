@@ -215,7 +215,10 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
                 details.append(facts + ".")
             if h.amenities:
                 details.append("Other relevant amenities: " + "; ".join(h.amenities) + ".")
-            if h.estimated_nightly_price is not None and h.price_basis:
+            if h.estimated_nightly_price is not None and h.price_basis and context and context.constraints.total_budget:
+                from trip_planner.services.budget import hotel_budget_findings
+                details.append(hotel_budget_findings([h], context)[0].detail)
+            elif h.estimated_nightly_price is not None and h.price_basis:
                 details.append(f"Indicative nightly price: {h.estimated_nightly_price.currency} {h.estimated_nightly_price.amount} ({h.price_basis}); availability unconfirmed.")
             if h.limitations:
                 details.append(" ".join(h.limitations))
@@ -366,6 +369,13 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
     if view == "recap" and action in {Capability.TRANSPORT, Capability.HOTEL, Capability.ITINERARY}:
         report = state.reports.get(action.value)
         if report is not None and report.report_type == action.value:
+            if action == Capability.ITINERARY:
+                from trip_planner.services.structured_output import explicit_final_recap
+                if explicit_final_recap(message) and not getattr(report, "days", []):
+                    return ("I don't have a day-by-day trip plan to summarize yet. Ask me to prepare the itinerary first.", False)
+                if explicit_final_recap(message) and isinstance(report, ItineraryReport):
+                    from trip_planner.services.budget import normalize_itinerary_costs
+                    report = normalize_itinerary_costs(report, state.context)
             return ("Here is the earlier research, not a fresh lookup.\n\n"
                     + compact_report(action, report, footnotes, context=state.context, message=message), True)
     return ("I don't have compatible retained research for that request. Would you like a fresh lookup?", False)

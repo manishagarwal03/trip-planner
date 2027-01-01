@@ -10,7 +10,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from trip_planner.ui.hosted_store import StoreError
 from trip_planner.ui.session_recording import (
     _clean, _test_text, _without_report_content, _live_or_uncertain,
-    _safe_conversation,
+    _safe_conversation, request_outcome,
 )
 
 PREFIX = "trip-beta:eval:v1:"
@@ -39,6 +39,7 @@ def make_record(*, message, elapsed, result, before, after, uncertain,
         "report_content_mode": "permitted_generated" if full else "metadata_only",
         "live_or_uncertain_seen": uncertain, "consent": "explicit_per_turn",
         "status": "completed" if result is not None else "failed",
+        "request_outcome": request_outcome(result),
         "metrics_available": result is not None,
         "actions": [], "routing": {}, "metrics": [], "reply": None,
         "reply_recorded": False,
@@ -154,6 +155,8 @@ def summarize(rows):
         "testers": len({r["tester_ref"] for r in rows}),
         "trips": len({r["trip_id"] for r in rows}),
         "failed_turns": sum(r["status"] == "failed" for r in rows),
+        "request_outcomes": dict(Counter(request_outcome(None if r["status"] == "failed" else r)
+                                         for r in rows)),
         "replies_recorded": sum(r["reply_recorded"] for r in rows),
         "replies_omitted": sum(not r["reply_recorded"] for r in rows),
         "research_incomplete_turns": sum(any(m.get("research_contract_status") == "incomplete"

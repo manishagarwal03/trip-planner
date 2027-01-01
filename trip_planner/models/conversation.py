@@ -394,6 +394,7 @@ class ConversationState(DomainModel):
     last_recommended_candidate: str | None = None
     reports: dict[str, Report] = Field(default_factory=dict)
     evidence: list[ResearchEvidence] = Field(default_factory=list)
+    origin_country_evidence_ids: list[str] = Field(default_factory=list)
     pending_actions: list[PendingAction] = Field(default_factory=list)
 
 

@@ -5,7 +5,6 @@ from uuid import uuid4
 from trip_planner.models.research import ResearchBudget, ResearchEvidence
 from trip_planner.services.tool_payload import serialize_tool_payload
 
-
 class ResearchSession:
     def __init__(self, stage: str, scope: str, budget: ResearchBudget, *,
                  visa_country: str | None = None):
@@ -19,6 +18,7 @@ class ResearchSession:
         self.evidence: dict[str, ResearchEvidence] = {}
         self.discovered_urls: set[str] = set()
         self.map_routes: dict[str, dict] = {}
+        self.discovery_geography_text: dict[str, str] = {}  # transient, never exported
         self.visa_extracts: dict[str, str] = {}  # transient, never in metrics or state
         self._prefix = uuid4().hex[:12]
         self.required_research = ()
@@ -92,6 +92,14 @@ class ResearchSession:
     def model_payload(self, kind: str, data: dict) -> str:
         # Legacy research workflows keep their original response format.
         output, event = serialize_tool_payload(kind, data, compact=self.stage.startswith("chat_"))
+        if self.stage == "chat_discovery" and kind in {"search", "extract"}:
+            import json
+            for item in json.loads(output).get("results", []):
+                ref = item.get("evidence_id")
+                if ref in self.evidence:
+                    self.discovery_geography_text[ref] = (
+                        str(item.get("title") or "") + "\n" + str(item.get("content") or "")
+                    )[:10000]
         if self.stage == "chat_visa" and kind == "extract":
             # Store only the exact bounded text provided to the specialist.
             import json
