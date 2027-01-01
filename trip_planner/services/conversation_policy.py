@@ -445,6 +445,8 @@ def _candidate_place(state, message, ctx, force_selection=False):
     m = _norm(message)
     ordinal = re.fullmatch(r"(?:the )?(?:option\s*)?(first|second|third|fourth|fifth|[1-5])(?: one| option)?[.! ]*", m)
     if ordinal:
+        if state.recent_research_subject == "hotel":
+            return None  # hotel ordinals must never become trip destinations
         indexes = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
         index = indexes.get(ordinal[1], int(ordinal[1]) if ordinal[1].isdigit() else 0)
         if index <= len(state.discoveries):

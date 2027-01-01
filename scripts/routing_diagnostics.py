@@ -30,8 +30,10 @@ def safe_routing(routing):
     """Extract only the known routing contract, not arbitrary nested metadata."""
     result = {k: routing[k] for k in _ROUTING_SCALARS
               if k in routing and isinstance(routing[k], (str, bool))}
-    if routing.get("research_scope") in {"hotel_compare", "budget_estimate"}:
+    if routing.get("research_scope") in {"hotel_compare", "budget_estimate", "activities_only"}:
         result["research_scope"] = routing["research_scope"]
+    if routing.get("reference_outcome") in {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}:
+        result["reference_outcome"] = routing["reference_outcome"]
     for k in _ROUTING_LISTS:
         if isinstance(routing.get(k), list):
             result[k] = [v for v in routing[k] if isinstance(v, str)]

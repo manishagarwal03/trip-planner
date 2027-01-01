@@ -13,6 +13,11 @@ class ItineraryTask(ResearchTask):
     maps_calls = 0
     expected_output = 'A concise ItineraryReport with only relevant structured fields populated, up to ten generic findings if needed, evidence IDs, limitations and optional follow-up.'
     description = """
+When research_scope=activities_only, answer only the requested destination
+activities using previous ideas where relevant. Return findings, no days or
+cost_items, and do not propose a new day-by-day itinerary or invoke unrelated
+specialists. Respect the confirmed party and preferences. Search only missing
+facts; do not assert availability or suitability without support.
 When research_scope=budget_estimate, answer only the requested cost question
 using previous_findings. Keep days empty. Cover relevant categories (for a road
 trip, fuel/tolls/parking rather than flights), number of nights, group size and

@@ -105,6 +105,9 @@ def capture_state(state, budget, *, include_content=False):
         "context": _clean(state.context.model_dump(mode="json")),
         "history_count": len(state.history),
         "origin_country_source_count": len(state.origin_country_evidence_ids),
+        "recent_research_subject": state.recent_research_subject,
+        "activity_reference_pending": state.activity_reference_pending,
+        "hotel_reference_present": bool(state.recent_hotel_candidate),
         "pending_actions": [
             {"action": p.action.value, "required_field": p.required_field,
              "candidate_limit": p.candidate_limit}
@@ -177,7 +180,8 @@ def request_outcome(result):
         return "execution_failed"
     metrics = result.get("metrics", [])
     routing = result.get("routing", {})
-    if any(m.get("research_contract_status") == "incomplete" or m.get("budget_estimate_complete") is False for m in metrics):
+    if (routing.get("reference_outcome") == "value_unresolved"
+            or any(m.get("research_contract_status") == "incomplete" or m.get("budget_estimate_complete") is False for m in metrics)):
         return "partial_or_incomplete"
     if (any(m.get("failed") for m in metrics) or routing.get("context_extraction_failed")):
         return "handled_failure"

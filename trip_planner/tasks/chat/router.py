@@ -83,12 +83,29 @@ specialist/discovery with compare_previous_candidates=true:
 - "Only compare the hotels already listed" -> specialist/hotel,
   retained_view="recap", updates=[]; compare only retained findings and say
   when the requested differentiator was not recorded. No new research.
-- For a recommendation or comparison of existing hotels/resorts (including
-  "Which resort provides best value for money?"), use specialist/hotel with
-  research_scope="hotel_compare" and retained_view="". Use retained_hotel_names
-  as the exact shortlist. Only research missing differentiators for those
-  properties. Do not substitute new properties. If the user explicitly asks for
-  no new research, use recap above instead.
+- For "which hotel/resort is best?" using existing facts, select ONE exact name
+  from retained_hotel_summaries, specialist/hotel retained_view="hotel_pick",
+  selected_candidate=exact name, candidate_limit=1. Hotel names and ordinals
+  referring to the earlier hotel shortlist are query focus, not a destination
+  change; never use a hotel ordinal to select a discovery candidate. For best VALUE, only reuse
+  when all shortlisted rates are indicated and comparable; otherwise research
+  the missing facts via hotel_compare, candidate_limit=1. The application
+  checks price and budget; do not invent an absolute ranking. If asked to
+  compare all, use hotel_compare with the requested count; no new properties.
+- If the immediately preceding discussion focused on a hotel and the user asks
+  about activities "there", clarify whether they mean the resort or the
+  destination, even if a city is known. Don't assume the recommended resort
+  has been booked or selected. When activity_reference_pending is true,
+  interpret the clarification answer against the previous question.
+  For a single identified resort's already recorded facilities, use
+  specialist/hotel retained_view="hotel_activities", selected_candidate=exact
+  retained name, no context updates. For fresh hotel activity facts choose
+  specialist/hotel and name the requested property in the latest request or
+  resolve the name from recent context; never change the trip destination to
+  the hotel. For destination activities only, use specialist/itinerary,
+  research_scope="activities_only" (not a full day plan).
+- A question about retained trip cost figures without new facts may use
+  specialist/itinerary retained_view="budget_recap"; only when retained_budget_complete=true. If false, use budget_estimate instead.
 - For an approximate total trip cost, expense breakdown, or budget estimate
   ONLY, use specialist/itinerary with research_scope="budget_estimate".
   Do not invoke complete, visa, hotel or transport. Use known trip facts and

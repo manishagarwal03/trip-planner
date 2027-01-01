@@ -366,9 +366,47 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
         text = compact_discovery(DiscoveryReport(candidates=candidates), ctx, footnotes,
                                  recommendation=view == "recommend_one")
         return (text, True)
+    if view in {"hotel_pick", "hotel_activities"} and action == Capability.HOTEL:
+        from trip_planner.services.contextual_followup import (
+            BEST_VALUE, web_hotel_report, matched_hotel, value_reply, selected_hotel_reply,
+            hotel_activities_reply, hotel_eligible)
+        report = web_hotel_report(state)
+        if report is None:
+            return ("I don't have compatible retained resort information.", False)
+        if view == "hotel_pick" and (BEST_VALUE.fullmatch(message) or
+                re.search(r"\b(?:value for money|best value|cheapest)\b", message, re.I)):
+            from trip_planner.services.conversation import DATE_REFERENCE
+            if DATE_REFERENCE in report.limitations:
+                return ("The previous rates are not applicable to your new dates. Comparable quotes are needed.", False)
+            text, _ = value_reply(report.hotels, state.context, footnotes,
+                valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}})
+            return text, True
+        hotel = matched_hotel(state, getattr(proposal, "selected_candidate", ""))
+        if hotel is None:
+            return ("Which of the retained resorts do you mean?", False)
+        if view == "hotel_activities":
+            return hotel_activities_reply(hotel, footnotes), True
+        if not hotel_eligible(hotel, state.context):
+            return ("That retained option conflicts with a known trip requirement or the budget. I cannot recommend it without new comparable information.", False)
+        return selected_hotel_reply(hotel, state.context, footnotes), True
+    if view == "budget_recap" and action == Capability.ITINERARY:
+        from trip_planner.services.budget import assess_costs, normalize_itinerary_costs
+        from trip_planner.services.conversation import DATE_REFERENCE
+        from trip_planner.services.contextual_followup import retained_budget_complete
+        report = state.reports.get("itinerary")
+        assessment = assess_costs(getattr(report, "cost_items", []), state.context.constraints.total_budget)
+        if not isinstance(report, ItineraryReport) or not assessment or not retained_budget_complete(state):
+            return ("I don't have a complete compatible cost estimate to reuse.", False)
+        display = normalize_itinerary_costs(report, state.context, budget_only=True).model_copy(update={"days": []})
+        return compact_report(action, display, footnotes, context=state.context, message=message).replace(
+            "**Suggested itinerary**", "**Estimated trip cost**", 1), True
     if view == "recap" and action in {Capability.TRANSPORT, Capability.HOTEL, Capability.ITINERARY}:
         report = state.reports.get(action.value)
         if report is not None and report.report_type == action.value:
+            if (action == Capability.TRANSPORT and
+                    any("Earlier local mobility research is reference only" in x for x in report.limitations)
+                    and flight_only_question(message)):
+                return ("The retained research covers local mobility only. I don't have a compatible flight estimate to recap.", False)
             if action == Capability.ITINERARY:
                 from trip_planner.services.structured_output import explicit_final_recap
                 if explicit_final_recap(message) and not getattr(report, "days", []):

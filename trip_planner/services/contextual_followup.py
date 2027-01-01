@@ -1,0 +1,208 @@
+"""Typed, bounded follow-ups over previously validated web-generated research.
+
+The Concierge handles general language. These exact observed follow-ups are
+safe local reuse/clarification paths, never authorization for a paid lookup.
+"""
+import re
+from trip_planner.models.conversation import Capability, RouterDecision
+from trip_planner.models.hotel import HotelResearchReport
+from trip_planner.models.plan import ItineraryReport
+from trip_planner.services.budget import assess_costs, hotel_budget_findings, trip_nights
+from trip_planner.services.candidate_validation import normalize_text
+from trip_planner.services.conversation import DATE_REFERENCE, retained_hotel_names
+
+BEST_VALUE = re.compile(
+    r"\s*(?:please )?which (?:of (?:these|those) )?(?:hotel|resort|property|stay)s? "
+    r"(?:provides?|offers?|gives?|is|has) (?:the )?best value(?: for money)?[?!. ]*",
+    re.I)
+AMBIGUOUS_ACTIVITIES = re.compile(
+    r"\s*(?:what|which) activities (?:can|could|should) (?:we|I) "
+    r"(?:do|enjoy|try) there(?: with (?:our|my|the) (?:child|children|kid|kids|family))?[?!. ]*", re.I)
+COST_RECAP = re.compile(
+    r"\s*(?:(?:can|could) you )?(?:give|show|provide) (?:me |us )?(?:an? |the )?"
+    r"(?:approximate |rough |estimated )?cost breakdown(?: for (?:the |our |this )?(?:whole |entire )?trip)?[?!. ]*", re.I)
+
+
+def web_hotel_report(state):
+    report = state.reports.get("hotel")
+    if (isinstance(report, HotelResearchReport) and report.hotels
+            and not any(e.kind not in {"search", "extract"} for e in state.evidence)):
+        return report
+    return None
+
+
+def hotel_summaries(state):
+    report = web_hotel_report(state)
+    if not report:
+        return []
+    return [{"name": h.name, "rationale": h.rationale[:200],
+             "amenities": [a[:80] for a in h.amenities[:5]],
+             "family_friendly": h.family_friendly, "parking": h.parking_available,
+             "vegetarian_breakfast": h.vegetarian_breakfast,
+             "nightly_price": (h.estimated_nightly_price.model_dump(mode="json")
+                               if h.estimated_nightly_price and h.price_evidence_ids and h.price_basis
+                               and DATE_REFERENCE not in report.limitations else None)}
+            for h in report.hotels[:3]]
+
+
+def matched_hotel(state, name):
+    report = web_hotel_report(state)
+    if not report or not name:
+        return None
+    matches = [h for h in report.hotels if normalize_text(h.name) == normalize_text(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def hotel_eligible(h, ctx):
+    """Reject known conflicts; unknowns remain explicitly unconfirmed."""
+    prefs = " ".join(ctx.accommodation_preferences + ctx.preferences.dietary_preferences + ctx.mobility_preferences).casefold()
+    children = ctx.travellers and (ctx.travellers.children_count or 0) > 0
+    family = children or (ctx.preferences.travel_style or "").casefold() == "family"
+    nights = trip_nights(ctx)
+    budget = ctx.constraints.total_budget
+    price = h.estimated_nightly_price
+    return not (family and h.family_friendly is False
+                or re.search(r"\b(?:parking|car|driv\w*)\b", prefs) and h.parking_available is False
+                or "vegetarian" in prefs and h.vegetarian_breakfast is False
+                or budget and nights and price and price.currency == budget.currency
+                   and price.amount * nights >= budget.amount)
+
+
+def priced_choice(hotels, ctx, *, valid_ids):
+    """Provisional cheapest suitable quoted rate; never assert true best value.
+
+    Require every candidate's comparable currency and a grounded indicative
+    quote. Price basis/inclusions may still differ; explain that limitation.
+    Exclude indicated failures of requested family, parking or dietary needs.
+    """
+    if len(hotels) < 2 or len({normalize_text(h.name) for h in hotels}) != len(hotels):
+        return None
+    if any(not h.estimated_nightly_price or not h.price_basis
+           or not set(h.price_evidence_ids) & valid_ids
+           for h in hotels):
+        return None
+    currencies = {h.estimated_nightly_price.currency for h in hotels}
+    budget = ctx.constraints.total_budget
+    if len(currencies) != 1 or (budget and budget.currency not in currencies):
+        return None
+    eligible = [h for h in hotels if hotel_eligible(h, ctx)]
+    if not eligible:
+        return None
+    eligible.sort(key=lambda h: h.estimated_nightly_price.amount)
+    if len(eligible) > 1 and eligible[0].estimated_nightly_price.amount == eligible[1].estimated_nightly_price.amount:
+        return None
+    return eligible[0]
+
+
+def value_reply(hotels, ctx, footnotes, *, valid_ids):
+    choice = priced_choice(hotels, ctx, valid_ids=valid_ids)
+    if choice is None:
+        return ("I can't identify one best-value stay from the retained quotes. "
+                "Comparable family-room rates and inclusions for your dates are needed. "
+                "The nightly rate alone does not establish affordability for the whole trip.", None)
+    finding = hotel_budget_findings([choice], ctx)[0]
+    return (f"**My provisional pick: {choice.name}.**\n\n"
+            + finding.detail + footnotes.cite(choice.evidence_ids + finding.evidence_ids)
+            + "\n\nThis has the lowest indicated nightly rate among the eligible priced options. "
+            "Check like-for-like family-room inclusions and other trip costs before choosing; "
+            "this is not a confirmed best-value ranking or availability check.", choice.name)
+
+
+def selected_hotel_reply(hotel, ctx, footnotes):
+    """One model-selected retained hotel, using typed facts rather than invented ranking."""
+    fact = hotel_budget_findings([hotel], ctx)[0]
+    amenities = (" Indicated amenities: " + "; ".join(hotel.amenities[:5]) + ".") if hotel.amenities else ""
+    return (f"**My provisional pick: {hotel.name}.**\n\n"
+            + fact.detail + amenities + footnotes.cite(hotel.evidence_ids + fact.evidence_ids)
+            + "\n\nThis is a preference-based suggestion from the retained shortlist, not a verified best-value or booking result.")
+
+
+def hotel_activities_reply(hotel, footnotes):
+    if not hotel.amenities:
+        return (f"I don't have retained activity details for {hotel.name}. "
+                "I can research the resort's activities if you would like.")
+    return (f"**At {hotel.name}**\n\nThe earlier resort research indicated: "
+            + "; ".join(hotel.amenities[:8]) + "." + footnotes.cite(hotel.evidence_ids)
+            + "\n\nConfirm which facilities are currently open, suitable for your child and included in your stay. "
+            "These are resort facilities, not activities around the destination.")
+
+
+def retained_budget_complete(state):
+    if any(e.kind not in {"search", "extract"} for e in state.evidence):
+        return False
+    report = state.reports.get("itinerary")
+    if not isinstance(report, ItineraryReport) or DATE_REFERENCE in report.limitations:
+        return False
+    assessment = assess_costs(report.cost_items, state.context.constraints.total_budget)
+    return bool(assessment and assessment.complete)
+
+
+def hotel_reference(state, message):
+    """Match a literal name or an ordinal in the retained hotel shortlist."""
+    report = web_hotel_report(state)
+    if report is None:
+        return None
+    text = normalize_text(message).strip(" .!?")
+    # Only standalone positive selection phrases. No broad substring matching.
+    text = re.sub(r"^(?:let['’]s go with|we(?:'ll| will) go with|i choose|we choose|i pick|we pick)\s+", "", text)
+    name = matched_hotel(state, text)
+    if name:
+        return name
+    match = re.fullmatch(r"(?:the )?(?:option )?(first|second|third|[1-3])(?: one| option| resort| hotel)?", text)
+    if not match:
+        return None
+    index = {"first":1,"second":2,"third":3,"1":1,"2":2,"3":3}[match[1]]
+    # Ordinals refer to the earlier full shortlist, not the single pick.
+    # If a single option was just recommended, demand explicit hotel ordinal.
+    if state.recent_hotel_candidate and not state.activity_reference_pending and not re.search(r"\b(?:resort|hotel)\b", text):
+        return None
+    return report.hotels[index-1] if index <= len(report.hotels) else None
+
+
+def local_followup(state, message):
+    """Return a narrow local decision and reference outcome, or defer to LLM."""
+    if (state.pending_actions or not state.context.destination
+            or any(e.kind not in {"search", "extract"} for e in state.evidence)):
+        return None, ""
+    report = web_hotel_report(state)
+    def reuse(view, action, candidate=""):
+        return RouterDecision(execution_type="specialist", actions=[action],
+            intent_quote=message, retained_view=view, selected_candidate=candidate), view
+    def clarify(question, outcome):
+        return RouterDecision(execution_type="clarification", follow_up_question=question), outcome
+    if report and state.recent_research_subject == "hotel" and AMBIGUOUS_ACTIVITIES.fullmatch(message):
+        hotel = matched_hotel(state, state.recent_hotel_candidate)
+        place = hotel.name if hotel else "the resort"
+        return clarify(f"Do you mean activities at {place}, or around {state.context.destination}?", "activity_scope_needed")
+    if state.activity_reference_pending and report:
+        text = normalize_text(message).strip(" .!?")
+        hotel = hotel_reference(state, message)
+        if not hotel and text in {"resort", "hotel", "at the resort", "at the hotel", "at resort", "at hotel",
+                                 "resort activities", "hotel activities", "at the property", "in the resort"}:
+            hotel = matched_hotel(state, state.recent_hotel_candidate)
+            if not hotel and len(report.hotels) == 1:
+                hotel = report.hotels[0]
+            if not hotel:
+                return clarify("Which resort do you mean: " + ", ".join(retained_hotel_names(state)) + "?", "activity_scope_needed")
+        if hotel:
+            return reuse("hotel_activities", Capability.HOTEL, hotel.name)
+        city = normalize_text(state.context.destination)
+        if text in {"around " + city, "in " + city, city, "the destination", "around the destination",
+                    "in town", "around town", "destination activities"}:
+            return RouterDecision(execution_type="specialist", actions=[Capability.ITINERARY],
+                                  intent_quote=message, research_scope="activities_only"), "activity_destination"
+    if report and state.recent_research_subject == "hotel" and not state.activity_reference_pending:
+        hotel = hotel_reference(state, message)
+        if hotel:
+            return RouterDecision(execution_type="direct_reply", selected_candidate=hotel.name,
+                reply=f"You're referring to {hotel.name} from our earlier resort shortlist. We can explore that property next; no booking has been made."), "hotel_reference"
+        if re.fullmatch(r"(?:the )?(?:option )?(?:first|second|third|[1-3])(?: one| option)?[.!? ]*", message, re.I):
+            return clarify("Do you mean an option from the resort shortlist or the earlier destination shortlist?", "reference_unclear")
+    if report and DATE_REFERENCE not in report.limitations and BEST_VALUE.fullmatch(message):
+        valid_ids = {e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}}
+        if priced_choice(report.hotels, state.context, valid_ids=valid_ids):
+            return reuse("hotel_pick", Capability.HOTEL)
+    itinerary = state.reports.get("itinerary")
+    if isinstance(itinerary, ItineraryReport) and COST_RECAP.fullmatch(message) and retained_budget_complete(state):
+        return reuse("budget_recap", Capability.ITINERARY)
+    return None, ""

@@ -122,6 +122,46 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
     if "notes" in changed:
         clear_discovery = True
         invalidate.update(("transport", "hotel", "visa", "itinerary"))
+    # Narrow compatibility rule: a budget/duration revision alone changes
+    # affordability and planning, not the identity of the shortlisted stays.
+    # Preserve only property facts and indicative per-night prices; drop
+    # previous rankings, price-fit prose, and arbitrary report findings.
+    # A date, party, destination or other changed constraint still follows
+    # the existing stricter invalidation policy.
+    budget_only_constraints = ("constraints" not in changed or
+        old.constraints.model_dump(exclude={"total_budget"}) ==
+        new_context.constraints.model_dump(exclude={"total_budget"}))
+    budget_duration_revision = bool(changed) and changed <= {"constraints", "duration_days"} and budget_only_constraints
+    if budget_duration_revision:
+        hotel = state.reports.get("hotel")
+        if isinstance(hotel, HotelResearchReport) and hotel.hotels:
+            from trip_planner.services.budget import _COST
+            retained = [h.model_copy(update={
+                "rationale": "Previously shortlisted property; reassess against your revised trip.",
+                "limitations": list(dict.fromkeys([*[
+                    x for x in h.limitations if not _COST.search(x)],
+                    "Reconfirm room occupancy, rates, inclusions and availability."]))}, deep=True)
+                for h in hotel.hotels]
+            state.reports["hotel"] = HotelResearchReport(hotels=retained, limitations=list(dict.fromkeys([
+                *([DATE_REFERENCE] if DATE_REFERENCE in hotel.limitations else []),
+                *[x for x in hotel.limitations if not _COST.search(x)],
+                "Earlier shortlist retained for reference; previous budget-fit judgments do not apply."])))
+            invalidate.discard("hotel")
+        transport = state.reports.get("transport")
+        if isinstance(transport, TransportationReport) and (transport.local_mobility_options or transport.regional_journeys):
+            # Do not retain old fare, timing, restrictions or unrelated cost
+            # claims for the primary journey. Retain ONLY a neutral reference
+            # to regional route endpoints? Keep no price-bearing typed sections:
+            # local journeys have free text and can contain dates/rates, so
+            # exclude them unless the budget alone changed.
+            if "duration_days" not in changed:
+                state.reports["transport"] = TransportationReport(
+                    local_mobility_options=transport.local_mobility_options,
+                    regional_journeys=transport.regional_journeys,
+                    restrictions=transport.restrictions,
+                    limitations=list(dict.fromkeys([*transport.limitations,
+                        "Earlier local mobility research is reference only; reassess costs and verify access."])))
+                invalidate.discard("transport")
     removed = []
     for key in list(state.reports):
         if key in invalidate:
@@ -132,6 +172,10 @@ def apply_context(state: ConversationState, new_context: TripContext) -> list[st
         removed.append("discovery")
     if changed & {"origin", "origin_country"}:
         state.origin_country_evidence_ids = []
+    if changed:
+        state.recent_research_subject = None
+        state.recent_hotel_candidate = None
+        state.activity_reference_pending = False
     state.context = new_context
     prune_evidence(state)
     return removed
@@ -608,6 +652,12 @@ def scoped_research_report(report, scope, names=()):
         limits = list(report.limitations) + [
             "Compare like-for-like room rates and inclusions; current prices and availability are not confirmed."]
         return report.model_copy(update={"hotels": [], "findings": findings[:10], "limitations": limits})
+    if scope == "activities_only":
+        if not isinstance(report, ItineraryReport):
+            raise ValueError("Expected activities report")
+        if report.days:
+            raise ValueError("Activities-only request returned a day plan")
+        return report.model_copy(update={"cost_items": []})
     if scope == "budget_estimate":
         if not isinstance(report, ItineraryReport):
             raise ValueError("Expected budget estimate")
@@ -627,6 +677,13 @@ def supporting_findings(state: ConversationState, action: Capability, *, researc
                         evidence_ids=f.evidence_ids[:4]) for f in report_findings(hotel)[:6]]
     if action != Capability.ITINERARY:
         return []
+    if research_scope == "activities_only":
+        report = state.reports.get("itinerary")
+        if not isinstance(report, ItineraryReport):
+            return []
+        return [Finding(title=f"Previously planned day {day.day}: {day.title}",
+                       detail="; ".join(day.activities)[:650] or "No activities recorded.",
+                       evidence_ids=day.evidence_ids[:4]) for day in report.days[:5]]
     findings = []
     keys = ("transport", "hotel") if research_scope == "budget_estimate" else ("transport", "hotel", "visa")
     for key in keys:

@@ -40,10 +40,11 @@ def safe_metrics(metrics):
                              ("synthesis_reason", {"input_too_long","draft_contains_link","provider_error",
                                  "invalid_response","invalid_json","invalid_schema","invalid_presentation","citation_mismatch",
                                  "new_numeric_claim","missing_or_reordered_label","missing_qualification",
-                                 "unexpected_alternative","restricted_or_incomplete","deterministic_budget"}),
+                                 "unexpected_alternative","restricted_or_incomplete","deterministic_budget","deterministic_retained"}),
                              ("research_contract_status", {"complete","incomplete"}),
                              ("budget_assessment", {"unknown","exceeds","within_estimate","may_exceed"}),
-                             ("research_scope", {"hotel_compare", "budget_estimate"}),
+                             ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
+                             ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}),
                              ("status", {"ok","empty","partial","error","failed","denied","unavailable","invalid_arguments"})):
             if m.get(key) in allowed:
                 item[key] = m[key]
@@ -60,7 +61,8 @@ def safe_routing(routing):
     out = {k: routing[k] for k in ROUTING_FLAGS if type(routing.get(k)) is bool}
     for key, allowed in (("execution_type", {"direct_reply","clarification","tool","specialist"}),
                          ("direct_lookup", set(TOOLS)),
-                         ("research_scope", {"hotel_compare", "budget_estimate"}),
+                         ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
+                             ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}),
                          ("synthesis_status", {"applied","fallback","skipped"})):
         if routing.get(key) in allowed:
             out[key] = routing[key]

@@ -44,8 +44,10 @@ def safe_metric(m):
                               "resume_pending_ignored", "material_context_change_proposed", "material_flag_only", "context_advisory_transport",
                               "synthesis_status", "synthesis_reason", "synthesis_attempts", "research_reused", "research_attempts", "research_recovery_failed", "research_unreported_attempts", "research_contract_status")
            if k in m}
-    if m.get("research_scope") in {"hotel_compare", "budget_estimate"}:
+    if m.get("research_scope") in {"hotel_compare", "budget_estimate", "activities_only"}:
         out["research_scope"] = m["research_scope"]
+    if m.get("reference_outcome") in {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}:
+        out["reference_outcome"] = m["reference_outcome"]
     if type(m.get("retained_report_preserved")) is bool:
         out["retained_report_preserved"] = m["retained_report_preserved"]
     if m.get("safe_preflight_failure") is True:

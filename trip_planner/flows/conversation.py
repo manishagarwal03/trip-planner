@@ -31,6 +31,9 @@ from trip_planner.services.live_research import LiveToolPolicy
 from trip_planner.services.research_contract import guidance, required_research
 from trip_planner.services.budget import normalize_itinerary_costs, safe_hotel_comparison, cost_findings, assess_costs, hotel_budget_findings
 from trip_planner.services.geographic_resolution import researched_origin_country
+from trip_planner.services.contextual_followup import (
+    BEST_VALUE, local_followup, hotel_summaries, matched_hotel, priced_choice, value_reply, web_hotel_report, retained_budget_complete,
+)
 
 
 class TurnState(BaseModel):
@@ -74,6 +77,10 @@ class ConversationFlow(Flow[TurnState]):
         self._display_reply = None
         self._prior_discoveries = []
         self._prior_itinerary = conversation.reports.get("itinerary")
+        self._reference_outcome = ""
+        self._hotel_candidate = None
+        self._successful_subject = None
+        self._prior_hotel_candidate = conversation.recent_hotel_candidate
         self._prior_context = conversation.context.model_copy(deep=True)
         self.state.conversation = conversation.model_copy(deep=True)
         self.state.message = message
@@ -83,7 +90,12 @@ class ConversationFlow(Flow[TurnState]):
         state = self.state.conversation
         self._prior_discoveries = list(state.discoveries)
         greeting = re.fullmatch(r"(?:hi|hello|hey|how are you|hi[, ]+how are you)[.!? ]*", self.state.message, re.I)
-        if greeting:
+        local, self._reference_outcome = local_followup(state, self.state.message)
+        if local is not None:
+            decision = local
+            metric = {"stage": "understand_turn", "elapsed_seconds": 0.0,
+                      "token_usage": {}, "local_reply": True, "reference_outcome": self._reference_outcome}
+        elif greeting:
             decision = RouterDecision(reply=("Hi! I'm doing well, thanks. What kind of trip are you thinking about?"
                 if "how are you" in self.state.message.casefold()
                 else "Hi! Let's plan your next trip. What do you have in mind?"))
@@ -96,6 +108,11 @@ class ConversationFlow(Flow[TurnState]):
                 candidate_names=[f"{c.city_or_region}, {c.country}" for c in state.discoveries],
                 available_reports=list(state.reports),
                 retained_hotel_names=retained_hotel_names(state),
+                retained_hotel_summaries=hotel_summaries(state),
+                retained_budget_complete=retained_budget_complete(state),
+                recent_research_subject=state.recent_research_subject,
+                recent_hotel_candidate=state.recent_hotel_candidate,
+                activity_reference_pending=state.activity_reference_pending,
                 candidate_summaries=candidate_summaries(state.discoveries),
                 last_recommended_candidate=state.last_recommended_candidate,
                 message=self.state.message,
@@ -112,6 +129,25 @@ class ConversationFlow(Flow[TurnState]):
         """Validate the inline delta. Only older split runtimes invoke an extractor."""
         state = self.state.conversation
         intent = self._intent
+        if self._reference_outcome:
+            # This path is exclusively the bounded local follow-up parser.
+            # It has already checked the retained object and no pending work.
+            # Never interpret a resort name containing a city as a location
+            # update via the legacy destination/ordinal heuristics.
+            self._proposal = intent
+            self.state.decision = TurnDecision(context=state.context, actions=intent.actions,
+                candidate_limit=1 if intent.retained_view == "hotel_pick" else intent.candidate_limit,
+                reply=intent.reply, follow_up_question=intent.follow_up_question or None)
+            self.state.routing.update({
+                "proposed_actions": [a.value for a in intent.actions],
+                "requested_actions": [a.value for a in intent.actions],
+                "execution_type": intent.execution_type, "intent_guard_used": True,
+                "context_extraction_required": False, "context_extraction_performed": False,
+                "context_extraction_failed": False, "applied_fields": [], "rejected_updates": [],
+                "resumed_actions": [], "invalidated_reports": [],
+                "reference_outcome": self._reference_outcome,
+            })
+            return
         split = isinstance(intent, IntentDecision)
         combined = isinstance(intent, CombinedTurnDecision)
         extracted = False
@@ -309,6 +345,12 @@ class ConversationFlow(Flow[TurnState]):
                                        "llm_bypassed": False})
             return "live_lookup_ready"
         self.state.actions, blocked = resolve_route(self.state.decision, self.state.message)
+        # A local activity scope clarification answer is not a day-by-day plan.
+        # It does not require a known duration, but still requires destination.
+        if getattr(proposal, "research_scope", "") == "activities_only":
+            if (conversation.context.destination and self.state.decision.actions == [Capability.ITINERARY]
+                    and len(blocked) == 1 and blocked[0].required_field == "duration_days"):
+                self.state.actions, blocked = [Capability.ITINERARY], []
         originals = {p.action: p for p in self.state.resumed}
         for pending in blocked:
             if pending.action in originals:
@@ -426,6 +468,27 @@ class ConversationFlow(Flow[TurnState]):
                 self.state.routing["accepted_actions"] = []
                 self.state.routing["execution_type"] = "clarification"
             if reused:
+                self._successful_subject = self.state.actions[0].value
+                if self._proposal.retained_view in {"hotel_pick", "hotel_activities", "budget_recap"}:
+                    if self._proposal.retained_view == "hotel_pick":
+                        hotel_report = web_hotel_report(state)
+                        if hotel_report:
+                            if BEST_VALUE.fullmatch(self.state.message) or re.search(r"\b(?:best value|value for money|cheapest)\b", self.state.message, re.I):
+                                from trip_planner.services.conversation import DATE_REFERENCE
+                                choice = None if DATE_REFERENCE in hotel_report.limitations else priced_choice(
+                                    hotel_report.hotels, state.context,
+                                    valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}})
+                            else:
+                                choice = matched_hotel(state, self._proposal.selected_candidate)
+                            self._hotel_candidate = choice.name if choice else None
+                            if not choice:
+                                self.state.routing["reference_outcome"] = "value_unresolved"
+                    elif self._proposal.retained_view == "hotel_activities":
+                        hotel = matched_hotel(state, self._proposal.selected_candidate)
+                        self._hotel_candidate = hotel.name if hotel else None
+                    self.state.reply = self._present_research(reply, footnotes, eligible=False,
+                                                               skip_reason="deterministic_retained")
+                    return
                 labels, protected, forbidden = [], [], []
                 fallback_draft = None
                 if self._proposal.retained_view == "recommend_one":
@@ -498,7 +561,8 @@ class ConversationFlow(Flow[TurnState]):
             scope = getattr(self._proposal, "research_scope", "") or next(
                 (p.research_scope for p in self.state.resumed if p.action == action), "")
             if len(self.state.actions) != 1 or (action, scope) not in {
-                    (Capability.HOTEL, "hotel_compare"), (Capability.ITINERARY, "budget_estimate")}:
+                    (Capability.HOTEL, "hotel_compare"), (Capability.ITINERARY, "budget_estimate"),
+                    (Capability.ITINERARY, "activities_only")}:
                 scope = ""
             names = retained_hotel_names(state) if scope == "hotel_compare" else []
             if scope:
@@ -515,7 +579,9 @@ class ConversationFlow(Flow[TurnState]):
                     for day in prior_days[:5]]
             try:
                 task_input = SpecialistInput(
-                    context=state.context, message=self.state.message,
+                    context=state.context, message=(
+                        f"What activities can we do around {state.context.destination}? Use confirmed family preferences."
+                        if self._reference_outcome == "activity_destination" else self.state.message),
                     pending_request=next((p.request for p in self.state.resumed if p.action == action), None),
                     previous_findings=previous,
                     research_scope=scope,
@@ -599,7 +665,27 @@ class ConversationFlow(Flow[TurnState]):
                     report = validate_report(report, session, prior_ids, ctx=state.context)
                     validated_report = report
                     report = scoped_research_report(report, scope, names)
-                    if scope == "hotel_compare" and state.context.constraints.total_budget:
+                    single_value = (not transient and scope == "hotel_compare" and (BEST_VALUE.fullmatch(self.state.message)
+                        or (self.state.decision.candidate_limit == 1 and re.search(r"\b(?:best value|value for money|cheapest)\b", self.state.message, re.I))))
+                    if single_value:
+                        # Validate the scoped research first, then compare
+                        # eligible quoted rates without displaying all properties.
+                        original = state.reports["hotel"].hotels
+                        by_name = {h.name.casefold().strip(): h for h in validated_report.hotels}
+                        hotels = [by_name.get(h.name.casefold().strip(), h) if by_name.get(
+                            h.name.casefold().strip()) and by_name[h.name.casefold().strip()].estimated_nightly_price
+                            else h for h in original]
+                        text, self._hotel_candidate = value_reply(hotels, state.context, footnotes,
+                            valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}}
+                                      | {e.evidence_id for e in session.evidence.values() if e.kind in {"search", "extract"}})
+                        report = report.model_copy(update={"findings": [Finding(title="Recommendation", detail=text)],
+                            "limitations": []})
+                        deterministic_cost_response = True
+                        if not self._hotel_candidate:
+                            self.state.routing["reference_outcome"] = "value_unresolved"
+                        else:
+                            self.state.routing["reference_outcome"] = "hotel_pick"
+                    elif scope == "hotel_compare" and state.context.constraints.total_budget:
                         # Scope validation above is still mandatory. Rebuild the
                         # cost comparison using typed validated prices, not prose.
                         prior_hotels = state.reports["hotel"].hotels
@@ -648,12 +734,23 @@ class ConversationFlow(Flow[TurnState]):
                                 else compact_report(action, display_report, footnotes,
                                     flight_only=action == Capability.TRANSPORT and flight_only_question(self.state.message),
                                     context=state.context, message=self.state.message))
-                    if scope:
-                        rendered = rendered.replace("**Where to stay**", "**Comparing your shortlisted stays**", 1) if scope == "hotel_compare" else rendered.replace("**Suggested itinerary**", "**Estimated trip cost**", 1)
+                    if single_value and not transient:
+                        rendered = text
+                    elif scope == "hotel_compare":
+                        rendered = rendered.replace("**Where to stay**", "**Comparing your shortlisted stays**", 1)
+                    elif scope == "budget_estimate":
+                        rendered = rendered.replace("**Suggested itinerary**", "**Estimated trip cost**", 1)
+                    elif scope == "activities_only":
+                        rendered = rendered.replace("**Suggested itinerary**", "**Things to do**", 1)
                     if transient and not advisory and not scope:
                         state.reports.pop(action.value, None)
                     elif not transient and not advisory and not scope:
-                        state.reports[action.value] = merge_retained_report(state.reports.get(action.value), report)
+                        old = state.reports.get(action.value)
+                        if (action == Capability.ITINERARY and getattr(old, "days", [])
+                                and not getattr(report, "days", [])):
+                            metric["retained_report_preserved"] = True
+                        else:
+                            state.reports[action.value] = merge_retained_report(old, report)
                 if transient:
                     # Append all current provider sources (and web sources) directly
                     # after the complete grounded section. Never feed it to another Crew.
@@ -666,6 +763,9 @@ class ConversationFlow(Flow[TurnState]):
                             live.sources.append(f"- [{evidence.evidence_id}] {evidence.url}")
                     rendered = live.display(rendered)
                 sections.append(rendered)
+                if (not transient and not advisory and len(self.state.actions) == 1
+                        and (getattr(report, "candidates", []) if action == Capability.DISCOVERY else report_findings(report))):
+                    self._successful_subject = action.value
                 if not transient:
                     result_labels, result_protected = report_anchors(report if action == Capability.DISCOVERY else display_report)
                     labels.extend(result_labels)
@@ -762,6 +862,19 @@ class TripConversation:
         self.state = flow.state.conversation
         if not getattr(flow, "_new_recommendation", False):
             self.state.last_recommended_candidate = None
+        if flow._reference_outcome == "hotel_reference":
+            self.state.activity_reference_pending = False
+            self.state.recent_research_subject = "hotel"
+            hotel = matched_hotel(self.state, flow._proposal.selected_candidate)
+            self.state.recent_hotel_candidate = hotel.name if hotel else None
+        elif flow._reference_outcome == "activity_scope_needed":
+            self.state.activity_reference_pending = True
+            self.state.recent_research_subject = "hotel"
+            self.state.recent_hotel_candidate = flow._prior_hotel_candidate
+        else:
+            self.state.activity_reference_pending = False
+            self.state.recent_research_subject = flow._successful_subject
+            self.state.recent_hotel_candidate = flow._hotel_candidate if flow._successful_subject == "hotel" else None
         if flow._selected_lookup is not None:
             reply, metric = self.direct_lookups.execute(flow._selected_lookup)
             # Retain the user-provided request/validated context, not the

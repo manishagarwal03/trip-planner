@@ -448,6 +448,17 @@ def normalize_retained_proposal(proposal, task_input):
                                                 _norm(name.rsplit(",", 1)[-1])}]
             if len(matches) == 1:
                 changes["selected_candidate"] = matches[0]
+    elif proposal.retained_view in {"hotel_pick", "hotel_activities"}:
+        if (not task_input.retained_hotel_names
+                or proposal.actions not in ([], [Capability.HOTEL])):
+            return proposal
+        choice = _norm(proposal.selected_candidate)
+        matches = [name for name in task_input.retained_hotel_names if _norm(name) == choice]
+        changes = {"actions": [Capability.HOTEL], "candidate_limit": 1,
+                   "selected_candidate": matches[0] if len(matches) == 1 else "",
+                   "compare_previous_candidates": False, "research_scope": ""}
+    elif proposal.retained_view == "budget_recap" and "itinerary" in task_input.available_reports and proposal.actions in ([], [Capability.ITINERARY]):
+        changes = {"actions": [Capability.ITINERARY], "research_scope": ""}
     elif (proposal.retained_view == "recap" and len(proposal.actions) == 1
           and proposal.actions[0].value in {"transport", "hotel", "itinerary"}
           and proposal.actions[0].value in task_input.available_reports):
@@ -468,10 +479,12 @@ def normalize_research_proposal(proposal, context):
     """
     changes = {}
     scope = proposal.research_scope
-    if scope not in {"", "hotel_compare", "budget_estimate"}:
+    if scope not in {"", "hotel_compare", "budget_estimate", "activities_only"}:
         changes["research_scope"] = ""
     elif scope and (proposal.execution_type != "specialist" or proposal.retained_view
                     or proposal.tool_name or proposal.tool_arguments or proposal.response_mode):
+        changes["research_scope"] = ""
+    elif scope == "activities_only" and proposal.actions != [Capability.ITINERARY]:
         changes["research_scope"] = ""
     elif scope == "hotel_compare" and proposal.actions != [Capability.HOTEL]:
         changes["research_scope"] = ""
@@ -500,10 +513,12 @@ def normalize_research_proposal(proposal, context):
     # belongs to a direct reply, setup acknowledgement or direct live lookup.
     mode = changes.get("execution_type", proposal.execution_type)
     actions = changes.get("actions", proposal.actions)
-    if (proposal.retained_view and (proposal.retained_view not in {"compare", "recommend_one", "recap"}
+    if (proposal.retained_view and (proposal.retained_view not in {"compare", "recommend_one", "recap", "hotel_pick", "hotel_activities", "budget_recap"}
             or mode != "specialist" or len(actions) != 1
             or (proposal.retained_view in {"compare", "recommend_one"}
                 and actions != [Capability.DISCOVERY])
+            or (proposal.retained_view in {"hotel_pick", "hotel_activities"} and actions != [Capability.HOTEL])
+            or (proposal.retained_view == "budget_recap" and actions != [Capability.ITINERARY])
             or (proposal.retained_view == "recap"
                 and actions[0] not in {Capability.TRANSPORT, Capability.HOTEL, Capability.ITINERARY}))):
         changes.update(retained_view="", selected_candidate="")

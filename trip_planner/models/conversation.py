@@ -192,7 +192,7 @@ class IntentFields(DomainModel):
     @field_validator("retained_view")
     @classmethod
     def valid_retained_view(cls, value):
-        if value not in {"", "recommend_one", "compare", "recap"}:
+        if value not in {"", "recommend_one", "compare", "recap", "hotel_pick", "hotel_activities", "budget_recap"}:
             raise ValueError("Unknown retained answer view")
         return value
 
@@ -392,6 +392,10 @@ class ConversationState(DomainModel):
     discoveries: list[DiscoveryOption] = Field(default_factory=list)
     # One-turn reference, only from a validated retained recommendation.
     last_recommended_candidate: str | None = None
+    # Turn-local reference focus; not a confirmed hotel selection.
+    recent_research_subject: str | None = None
+    recent_hotel_candidate: str | None = None
+    activity_reference_pending: bool = False
     reports: dict[str, Report] = Field(default_factory=dict)
     evidence: list[ResearchEvidence] = Field(default_factory=list)
     origin_country_evidence_ids: list[str] = Field(default_factory=list)
@@ -404,6 +408,11 @@ class RouterInput(TaskInput):
     candidate_names: list[str]
     available_reports: list[str]
     retained_hotel_names: list[str] = Field(default_factory=list)
+    retained_hotel_summaries: list[dict] = Field(default_factory=list)
+    retained_budget_complete: bool = False
+    recent_research_subject: str | None = None
+    recent_hotel_candidate: str | None = None
+    activity_reference_pending: bool = False
     candidate_summaries: list[dict] = Field(default_factory=list)
     last_recommended_candidate: str | None = None
     message: str
