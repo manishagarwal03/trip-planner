@@ -80,22 +80,26 @@ class SessionStore:
     def release(self, session, lease):
         self.redis.call("EVAL", RELEASE, 1, self._key(session, "lock"), lease)
 
-    def load(self, session):
+    def load_entry(self, session):
         value = self.redis.call("GET", self._key(session, "state"))
         if value is None:
-            return None
+            return None, {}
         try:
             if not isinstance(value, str) or len(value) > 800000:
                 raise ValueError()
             data = json.loads(self.fernet.decrypt(value.encode(), ttl=TTL))
             if data["session"] != session or data["version"] != 1:
                 raise ValueError()
-            return data["state"]
+            return data["state"], data.get("evaluation", {})
         except (InvalidToken, ValueError, KeyError, TypeError):
             raise StoreError("Session cannot be decoded; reset trip") from None
 
-    def save(self, session, lease, state):
-        raw = json.dumps({"version": 1, "session": session, "state": state},
+    def load(self, session):
+        return self.load_entry(session)[0]
+
+    def save(self, session, lease, state, *, evaluation=None):
+        raw = json.dumps({"version": 1, "session": session, "state": state,
+                          "evaluation": evaluation or {}},
                          ensure_ascii=False, allow_nan=False).encode()
         if len(raw) > MAX_STATE:
             raise StoreError("Session too large; reset trip")

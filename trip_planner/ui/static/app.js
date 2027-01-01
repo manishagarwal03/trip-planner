@@ -161,6 +161,7 @@ function setBusy(value) {
   busy=value;
   for (const id of ["send","reset","message"]) $(id).disabled=value;
   document.querySelectorAll(".suggestion").forEach(b=>b.disabled=value);
+  if ($("evaluation-consent")) $("evaluation-consent").disabled=value;
   $("progress").hidden=!value;
   clearInterval(timer);
   if (value) {
@@ -169,15 +170,45 @@ function setBusy(value) {
     update(); timer=setInterval(update,1000);
   }
 }
+function appendEvaluation(bubble, evaluation) {
+  if (!evaluation) return;
+  if (evaluation.status !== "recorded") {
+    bubble.append(el("p", "Quality review record could not be saved.", "subtle"));
+    return;
+  }
+  const box = el("div", undefined, "evaluation-feedback");
+  const status = el("span", "Saved for quality review", "subtle");
+  box.append(status);
+  const buttons = [];
+  for (const [label, rating] of [["Helpful", "helpful"], ["Needs improvement", "needs_improvement"]]) {
+    const b = el("button", label, "secondary"); b.type = "button";
+    buttons.push(b);
+    b.addEventListener("click", async () => {
+      buttons.forEach(x => x.disabled = true);
+      try {
+        await api("/api/evaluation/feedback", {record_id: evaluation.record_id, rating});
+        status.textContent = "Feedback saved";
+      } catch (_) {
+        status.textContent = "Feedback unavailable";
+        buttons.forEach(x => x.disabled = false);
+      }
+    });
+    box.append(b);
+  }
+  bubble.append(box);
+}
 async function send(message) {
   message=message.trim();
   if (busy||!message) return;
+  const consent = $("evaluation-consent");
+  const payload = consent ? {message, record_evaluation: consent.checked} : {message};
   $("message").value="";
   appendMessage("user",message); setBusy(true);
   try {
-    const result=await api("/api/chat",{message});
+    const result=await api("/api/chat",payload);
     const turn=(result.metrics||[]).find(m=>m.stage==="turn");
-    appendMessage("assistant",result.reply,turn ? (result.actions.join(", ")||"Concierge")+" · "+turn.elapsed_seconds.toFixed(1)+"s":null, result.sources);
+    const bubble = appendMessage("assistant",result.reply,turn ? (result.actions.join(", ")||"Concierge")+" · "+turn.elapsed_seconds.toFixed(1)+"s":null, result.sources);
+    appendEvaluation(bubble, result.evaluation);
     showState(result); showDiagnostics(result);
   } catch (error) {
     appendMessage("assistant",error.message).classList.add("error-message");
@@ -191,10 +222,10 @@ $("message").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.
 chat.addEventListener("click",e=>{const b=e.target.closest(".suggestion");if(b&&!busy){$("message").value=b.dataset.prompt;$("message").focus();}});
 $("reset").addEventListener("click",async()=>{
   if(busy)return;
-  if(!confirm("Start a new trip? Current conversation details will be cleared. Lookup limits will remain unchanged."))return;
+  if(!confirm("Start a new trip? Current conversation details will be cleared. Lookup limits and any consented quality-review records remain unchanged."))return;
   setBusy(true);
   try { const data=await api("/api/reset",{});chat.replaceChildren(initialWelcome.cloneNode(true));showState(data);
-    $("diagnostics").replaceChildren(el("p","Send a message to see routing and tool usage.","subtle")); $("message").value=""; }
+    $("diagnostics").replaceChildren(el("p","Send a message to see routing and tool usage.","subtle")); $("message").value=""; if ($("evaluation-consent")) $("evaluation-consent").checked=false; }
   catch(error){appendMessage("assistant",error.message).classList.add("error-message");}
   finally{setBusy(false);}
 });
