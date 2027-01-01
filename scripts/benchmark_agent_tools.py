@@ -46,6 +46,8 @@ def safe_metric(m):
            if k in m}
     if m.get("safe_preflight_failure") is True:
         out["safe_preflight_failure"] = True
+    if type(m.get("context_confirmed_restatement")) is bool:
+        out["context_confirmed_restatement"] = m["context_confirmed_restatement"]
     if type(m.get("flight_schema_omitted")) is bool:
         out["flight_schema_omitted"] = m["flight_schema_omitted"]
     if isinstance(m.get("tool_exposures"), list):

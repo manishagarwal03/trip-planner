@@ -8,7 +8,7 @@ from crewai.flow.flow import Flow, listen, router, start
 
 from trip_planner.models.conversation import (
     Capability, ConversationState, Message, RouterInput, SpecialistInput, Finding,
-    TurnDecision, TurnResult, PendingAction, RouterDecision, IntentDecision, ContextExtractionInput, CombinedTurnDecision,
+    TurnDecision, TurnResult, PendingAction, RouterDecision, IntentDecision, ContextExtractionInput, CombinedTurnDecision, ContextUpdate,
 )
 from trip_planner.services.conversation import (
     apply_context, resolve_route, prune_evidence, validate_discovery, validate_report,
@@ -18,7 +18,7 @@ from trip_planner.services.conversation import (
 
 from trip_planner.services.conversation_policy import (prepare_decision,
     can_continue_without_context, has_material_context_rejection, blocking_context_rejections,
-    partial_context_on_block, context_clarification, can_plan_provisionally)
+    partial_context_on_block, context_clarification, can_plan_provisionally, explicit_retained_selection)
 from trip_planner.services.conversation_presentation import (
     candidate_summaries, SourceFootnotes, compact_discovery, compact_report,
     retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question, record_only_request,
@@ -46,6 +46,14 @@ class TurnState(BaseModel):
 
 def _brief(text: str, limit: int = 1400) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _assistant_reference(text: str, limit: int = 650) -> str:
+    """Preserve the last offer/question, not just the research introduction."""
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return text[:head] + "\n…\n" + text[-(limit-head-3):]
 
 
 class ConversationFlow(Flow[TurnState]):
@@ -79,11 +87,12 @@ class ConversationFlow(Flow[TurnState]):
         else:
             decision, metric = self._runtime.interpret(RouterInput(
                 context=state.context,
-                recent_messages=[Message(role=m.role, text=_brief(m.text, 250 if m.role == "assistant" else 500))
+                recent_messages=[Message(role=m.role, text=_assistant_reference(m.text) if m.role == "assistant" else _brief(m.text, 500))
                                  for m in state.history[-4:]],
                 candidate_names=[f"{c.city_or_region}, {c.country}" for c in state.discoveries],
                 available_reports=list(state.reports),
                 candidate_summaries=candidate_summaries(state.discoveries),
+                last_recommended_candidate=state.last_recommended_candidate,
                 message=self.state.message,
                 current_date=self._today,
                 pending_actions=state.pending_actions,
@@ -113,6 +122,25 @@ class ConversationFlow(Flow[TurnState]):
                 if intent.context_extraction_required and not updates and pre_rejected:
                     optional_fallback = can_continue_without_context(intent, state.context, pre_rejected)
                 self.state.routing["context_handled_inline"] = True
+                # Referential selection is validation of explicit consent, not
+                # keyword routing. The Concierge still owns the capability.
+                selection = explicit_retained_selection(state, self.state.message)
+                if (selection and Capability.DISCOVERY not in intent.actions
+                        and intent.execution_type in {"direct_reply", "specialist"}
+                        and not self._intent_metric.get("context_advisory_transport")
+                        and (intent.actions or intent.context_extraction_required)):
+                    candidate, quote = selection
+                    # Never overwrite a conflicting location proposal.
+                    destinations = [u for u in updates if u.field.value == "destination"]
+                    if not destinations or all(not u.clear and u.values in (
+                            [candidate.city_or_region], [f"{candidate.city_or_region}, {candidate.country}"])
+                            for u in destinations):
+                        if (state.context.destination != candidate.city_or_region
+                                or state.context.destination_country != candidate.country):
+                            updates = [u for u in updates if u.field.value != "destination"] + [
+                                ContextUpdate(field="destination", values=[candidate.city_or_region], quote=quote)]
+                            pre_rejected = [r for r in pre_rejected if r.get("field") != "destination"]
+                            extracted = True
             elif intent.context_extraction_required:
                 try:
                     result, metric = self._runtime.extract_context(ContextExtractionInput(
@@ -417,6 +445,9 @@ class ConversationFlow(Flow[TurnState]):
                 self.state.reply = self._present_research(reply, footnotes, labels=labels,
                                                           protected=protected, forbidden=forbidden,
                                                           fallback_draft=fallback_draft)
+                if self._proposal.retained_view == "recommend_one":
+                    state.last_recommended_candidate = self._proposal.selected_candidate
+                    self._new_recommendation = True
             else:
                 self.state.reply = reply
             return
@@ -655,6 +686,8 @@ class TripConversation:
         if not flow.state.reply:
             raise RuntimeError("Conversation flow did not produce a response")
         self.state = flow.state.conversation
+        if not getattr(flow, "_new_recommendation", False):
+            self.state.last_recommended_candidate = None
         if flow._selected_lookup is not None:
             reply, metric = self.direct_lookups.execute(flow._selected_lookup)
             # Retain the user-provided request/validated context, not the

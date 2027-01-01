@@ -161,15 +161,17 @@ def explicit_setup_rows(proposal, message, context=None):
             rows.append(ContextUpdateProposal(field=field, values=values, quote=match[0]))
 
     budget = list(re.finditer(
-        r"\b(?:our |my )?budget(?: is| of|:)?\s+"
+        r"\b(?:our |my )?budget(?: is| of| to|:)?\s+"
         r"(?:(AED|USD|EUR|GBP|INR)\s+(\d+(?:,\d{3})*(?:\.\d+)?)|"
-        r"(\d+(?:,\d{3})*(?:\.\d+)?)\s+(AED|USD|EUR|GBP|INR))"
+        r"(\d+(?:,\d{3})*(?:\.\d+)?)\s+(AED|USD|EUR|GBP|INR)|"
+        r"(₹)\s*(\d+(?:,\d{2,3})*(?:\.\d+)?))"
         r"(?!\w|[.,]\d)(?!\s*(?:-|–|to\b|and\b))", message, re.I))
     if (len(budget) == 1 and len(re.findall(r"\bbudget\b", message, re.I)) == 1
             and not re.search(r"\b(?:per (?:person|adult|child|night|day|room)|each|flights? budget|hotel budget|accommodation budget)\b", message, re.I)):
         m = budget[0]
         # Decimal punctuation remains checked by the ordinary validator.
-        add("total_budget", [(m[2] or m[3]).replace(",", ""), (m[1] or m[4]).upper()], m)
+        add("total_budget", [(m[2] or m[3] or m[6]).replace(",", ""),
+                             (m[1] or m[4] or "INR").upper()], m)
     family = re.search(r"\bfamily (?:vacation|trip|holiday)\b", message, re.I)
     add("travel_style", ["family"], family)
     solo = re.search(r"\bI (?:am|will be) travel(?:l)?ing solo\b", message, re.I)
@@ -520,6 +522,29 @@ def material_change_requested(proposal):
     Call after normalize_pending_proposal when operating on a provider proposal.
     """
     return bool(proposal.material_context_change or proposal.resume_pending or proposal.replace_trip_location)
+
+
+def confirmed_itinerary_restatement(proposal, task_input, validated, rejected):
+    """An explicitly grounded no-op replan still requests an itinerary.
+
+    Narrow to the observed duration/budget case. Do not waive missing location,
+    pending answers, or uncertain/rejected material changes.
+    """
+    if (proposal.actions != [Capability.ITINERARY] or proposal.execution_type != "specialist"
+            or not proposal.material_context_change or proposal.resume_pending or proposal.replace_trip_location
+            or rejected or validated.updates or not proposal.updates
+            or not task_input.context.destination or not task_input.context.duration_days):
+        return False
+    for row in proposal.updates:
+        if (row.field not in {"duration_days", "total_budget"} or row.clear
+                or not _contains(task_input.message, row.quote)
+                or not is_unchanged(row, task_input.context)):
+            return False
+        try:
+            _value(ContextUpdate.model_validate(row.model_dump()), task_input.current_date)
+        except (ValidationError, ValueError, InvalidOperation):
+            return False
+    return True
 
 
 def combined_decision(proposal, context, *, pending_actions=(), validated=None, rejected=()):

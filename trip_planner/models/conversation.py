@@ -387,6 +387,8 @@ class ConversationState(DomainModel):
     context: TripContext = Field(default_factory=TripContext)
     history: list[Message] = Field(default_factory=list)
     discoveries: list[DiscoveryOption] = Field(default_factory=list)
+    # One-turn reference, only from a validated retained recommendation.
+    last_recommended_candidate: str | None = None
     reports: dict[str, Report] = Field(default_factory=dict)
     evidence: list[ResearchEvidence] = Field(default_factory=list)
     pending_actions: list[PendingAction] = Field(default_factory=list)
@@ -398,6 +400,7 @@ class RouterInput(TaskInput):
     candidate_names: list[str]
     available_reports: list[str]
     candidate_summaries: list[dict] = Field(default_factory=list)
+    last_recommended_candidate: str | None = None
     message: str
     current_date: date
     pending_actions: list[PendingAction] = Field(default_factory=list)

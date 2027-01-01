@@ -15,7 +15,7 @@ from trip_planner.tasks.conversation import get_task_definition
 from trip_planner.tasks.chat.router import UnderstandTurnTask
 from trip_planner.tasks.chat.context import ExtractContextTask
 from trip_planner.services.conversation_policy import _contains, _value, has_material_context_rejection, actionable_context_rejections
-from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows, normalize_retained_proposal
+from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows, normalize_retained_proposal, confirmed_itinerary_restatement
 
 
 class InvalidStructuredOutput(RuntimeError):
@@ -153,6 +153,10 @@ class ConversationRuntime:
         accepted_fields = {row.field.value for row in validated.updates}
         fields = {row["field"] for row in actionable_context_rejections(
             proposal, task_input.context, rejected)} - accepted_fields - {"unknown_field"}
+        repeated_replan = confirmed_itinerary_restatement(proposal, task_input, validated, rejected)
+        if repeated_replan:
+            proposal = proposal.model_copy(update={"material_context_change": False})
+        metric["context_confirmed_restatement"] = repeated_replan
         missing_material = not advisory_only and material_change_requested(proposal) and (
             not validated.updates or (proposal.actions and not has_material_context_rejection(
                 [{"field": row.field.value} for row in validated.updates])))

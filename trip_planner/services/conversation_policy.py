@@ -294,11 +294,17 @@ def _value(update, current_date, pending_fields=()):
     if not values or any(_norm(v) in _NULL for v in values):
         raise ValueError("unknown placeholder")
     if field == "total_budget":
-        if len(values) != 2 or not re.search(r"budget|cost|spend|aed|usd|eur|inr|gbp", quote, re.I):
+        if len(values) != 2 or not re.search(r"budget|cost|spend|aed|usd|eur|inr|gbp|₹", quote, re.I):
             raise ValueError("budget amount and currency required")
         amount = _number(values[0], quote)
-        if not _mentioned(values[1], quote):
+        if not (_mentioned(values[1], quote) or (values[1].upper() == "INR" and "₹" in quote)):
             raise ValueError("budget currency not stated")
+        if "₹" in quote:
+            rupees = re.findall(r"₹\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)(?!\d|[.,]\d)", quote)
+            if (values[1].upper() != "INR" or len(rupees) != 1
+                    or re.search(r"\b(?:AED|USD|EUR|GBP)\b", quote, re.I)
+                    or Decimal(rupees[0].replace(",", "")) != amount):
+                raise ValueError("currency or amount conflicts with rupee symbol")
         return {"amount": str(amount), "currency": values[1].upper()}
     if field in _NUMBERS:
         if field == "duration_days":
@@ -511,6 +517,36 @@ def _recover_explicit(ctx, message, actions, applied):
             ctx.itinerary_pace = pace[1].lower(); mark("itinerary_pace")
 
 
+
+def explicit_retained_selection(state, message):
+    """Resolve a positive selection clause against the actual shortlist.
+
+    Only the immediately preceding validated single recommendation can resolve
+    "your recommendation". No arbitrary assistant text is treated as evidence.
+    The latest user message must explicitly confirm the option; a local route
+    mentioning a city, an alternative, or a comparison is not a selection.
+    """
+    match = re.match(
+        r"^\s*(?:let['’]s go with|we(?:'ll|’ll| will) go with|we (?:choose|pick)|i (?:choose|pick))\s+"
+        r"(.+?)(?=\s*[.!?;]|$)", message, re.I)
+    if not match:
+        return None
+    target = _norm(match[1]).strip()
+    if target in {"your recommendation", "your recommended option", "your top pick"}:
+        target = _norm(state.last_recommended_candidate or "")
+    matches = [c for c in state.discoveries
+               if target in {_norm(c.city_or_region), _norm(f"{c.city_or_region}, {c.country}")}]
+    if len(matches) != 1:
+        return None
+    # Do not silently undo confirmation if the user immediately contradicts it.
+    if re.search(r"\b(?:actually|instead|not that|changed (?:my|our) mind|rather go)\b", message[match.end():], re.I):
+        return None
+    candidate = matches[0]
+    if normalize_country(candidate.country) in excluded_keys(state.context.constraints.excluded_countries):
+        return None
+    return candidate, match[0].strip()
+
+
 def prepare_decision(state: ConversationState, proposed: RouterDecision, message: str, current_date,
                      *, split=False, replace_trip_location=False, pre_rejected=()):
     """Validate patches, reconcile high-confidence intent and prepare routing diagnostics."""
@@ -548,6 +584,8 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
     # destination before its country, regardless of model output order.
     # Dates form one atomic change, so moving a whole trip later or earlier
     # cannot fail against the old counterpart or leave a half-updated trip.
+    retained_selection = (explicit_retained_selection(state, message) if split
+                          and Capability.DISCOVERY not in actions else None)
     date_fields = {"start_date", "return_date"}
     literal_trip_range = explicit_trip_date_range(message)
     if literal_trip_range:
@@ -623,6 +661,13 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                     if selection_text in names and _norm(update.values[0]) in names:
                         selected = (candidate.city_or_region, candidate.country)
                         qualified_country = candidate.country
+            if (retained_selection and field == "destination" and not update.clear
+                    and len(update.values) == 1):
+                candidate, selection_quote = retained_selection
+                if (_contains(selection_quote, update.quote) or _contains(update.quote, selection_quote)) and _norm(update.values[0]) in {
+                        _norm(candidate.city_or_region), _norm(f"{candidate.city_or_region}, {candidate.country}")}:
+                    selected = (candidate.city_or_region, candidate.country)
+                    qualified_country = candidate.country
             if qualified_country:
                 value = selected[0]
             elif (selected and len(update.values) == 1 and
