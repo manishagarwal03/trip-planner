@@ -169,7 +169,7 @@ def create_hosted_app(config=None, chat_factory=build_chat):
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+            "img-src 'self' https://upload.wikimedia.org; connect-src 'self' https://commons.wikimedia.org; frame-ancestors 'none'; base-uri 'none'; "
             "form-action 'self'; object-src 'none'",
         })
         return response

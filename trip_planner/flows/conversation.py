@@ -455,9 +455,9 @@ class ConversationFlow(Flow[TurnState]):
             normalized = lambda s: " ".join(s.casefold().split())
             protected = [x for x in protected if normalized(strip_citations(x)) in normalized(strip_citations(source_draft))]
             accepted_offer = getattr(self, "_accepted_offer", None)
-            request = safe_request(
-                state, accepted_offer.request if accepted_offer else self.state.message, draft, labels, protected,
-                required_question=question or "",forbidden=forbidden, fixed_tables=tables,)
+            request = safe_request(state, accepted_offer.request if accepted_offer else self.state.message,
+                                   draft, labels, protected,
+                                   required_question=question or "", forbidden=forbidden, fixed_tables=tables)
             try:
                 result, metric = synthesize(request)
             except Exception:

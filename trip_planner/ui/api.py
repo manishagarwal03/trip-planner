@@ -72,8 +72,8 @@ def create_app(chat, *, port=8765, models=None, recorder=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
-            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://upload.wikimedia.org; "
+            "connect-src 'self' https://commons.wikimedia.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
         return response
 
     def snapshot():

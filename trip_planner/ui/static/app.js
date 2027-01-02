@@ -76,7 +76,7 @@ function inline(node, value) {
 }
 // Rich views are an enhancement of the canonical reply, not a second
 // answer. Match every byte of the table before replacing it with a visual.
-// No raw HTML, remote media, or background requests are introduced.
+// No raw HTML or background photo requests. External photos require a click.
 function canonicalTable(table) {
   const safe = cell => typeof cell === "string" && cell.length > 0 && cell.length <= 2400 && !/[|\r\n]/.test(cell);
   if (!table || !Array.isArray(table.columns) || table.columns.length < 2 || table.columns.length > 3 ||
@@ -138,6 +138,117 @@ function rowLinkGroup(presentation, tableIndex, rowIndex, name) {
   const groups = presentation.place_actions.filter(g=>g?.table_index===tableIndex && g?.row_index===rowIndex && g.label===name);
   return groups.length===1 ? groups[0] : null;
 }
+// Optional, user-initiated public photo lookup. Never use chat history,
+// provider URLs, trip dates, party data or the full user prompt as a query.
+function photoSubject(group) {
+  if (!group || typeof group.label!=="string" || !Array.isArray(group.links)) return null;
+  const maps=group.links.filter(l=>l?.kind==="map_search").map(safeActionLink).filter(Boolean);
+  if(maps.length!==1 || !group.links.some(l=>l?.kind==="related_page" && safeActionLink(l))) return null;
+  const query=maps[0].searchParams.get("query"), label=group.label;
+  if(query!==label && !query.startsWith(label+", ")) return null;
+  const name=label.split(",")[0].trim();
+  const location=(query===label ? label.split(",").slice(1).join(",") :
+    query.slice(label.length+2)).split(",").map(x=>x.trim()).find(x=>x.length>=3);
+  // Restrict to short public place labels, not arbitrary input or URLs.
+  const safe = s=>typeof s==="string" && s.length>=3 && s.length<=100 &&
+    /^[\p{L}\p{M}\p{N} .&'’()/-]+$/u.test(s) && !/\d{5,}|https?|www\./i.test(s);
+  if(!safe(name)||!safe(location)||name.toLowerCase()===location.toLowerCase()) return null;
+  return {name,location};
+}
+function photoWords(value) {
+  return String(value||"").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu," ").trim();
+}
+function photoContains(text, phrase) {
+  return (" "+photoWords(text)+" ").includes(" "+photoWords(phrase)+" ");
+}
+function commonsUrl(raw, host, prefix) {
+  try {
+    if(typeof raw!=="string" || raw.length>2048) return null;
+    const u=new URL(raw);
+    return u.protocol==="https:" && u.hostname===host && !u.username && !u.password && !u.port &&
+      !u.search && !u.hash && u.pathname.startsWith(prefix) ? u.href : null;
+  } catch (_) { return null; }
+}
+function metadataText(value) {
+  // Never interpret the provider's HTML. For author and location matching
+  // strip markup to plain text and render with textContent only.
+  return typeof value==="string" && value.length<=12000 ?
+    value.replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim() : "";
+}
+function chooseCommonsPhoto(data, subject) {
+  const pages=data?.query?.pages;
+  if(!Array.isArray(pages) || pages.length>5) return null;
+  for(const page of pages) {
+    const info=page?.imageinfo?.[0], title=page?.title, meta=info?.extmetadata;
+    if(typeof title!=="string" || !title.startsWith("File:") || title.length>240 ||
+       !photoContains(title,subject.name) ||
+       /\b(?:logo|flag|map|diagram|illustration|coat of arms|floor plan)\b/i.test(title) ||
+       !["image/jpeg","image/png","image/webp"].includes(info?.mime)) continue;
+    const geography=[title,metadataText(meta?.ImageDescription?.value),metadataText(meta?.Categories?.value)].join(" ");
+    if(!photoContains(geography,subject.location)) continue;
+    const image=commonsUrl(info.thumburl,"upload.wikimedia.org","/wikipedia/commons/");
+    const source=commonsUrl(info.descriptionurl,"commons.wikimedia.org","/wiki/File:");
+    const licenseName=metadataText(meta?.LicenseShortName?.value);
+    const author=metadataText(meta?.Artist?.value);
+    const license=commonsUrl(meta?.LicenseUrl?.value,"creativecommons.org","/");
+    // Only known reusable Creative Commons licenses, with matching canonical
+    // license URL and nonempty attribution. Omit other or ambiguous files.
+    const licensePath={"CC BY 4.0":"/licenses/by/4.0/","CC BY-SA 4.0":"/licenses/by-sa/4.0/",
+      "CC BY 3.0":"/licenses/by/3.0/","CC BY-SA 3.0":"/licenses/by-sa/3.0/","CC0":"/publicdomain/zero/1.0/"}[licenseName];
+    if(!image||!source||!license||!licensePath||new URL(license).pathname.replace(/\/?$/,"/")!==licensePath||
+       !author||author.length>300) continue;
+    return {image,source,license,licenseName,author,title:title.slice(5)};
+  }
+  return null;
+}
+async function loadCommonsPhoto(subject) {
+  const params=new URLSearchParams({action:"query",generator:"search",gsrnamespace:"6",gsrlimit:"5",
+    gsrsearch:'"'+subject.name+'" "'+subject.location+'"',prop:"imageinfo",
+    iiprop:"url|mime|extmetadata",iiurlwidth:"640",iiextmetadatafilter:"Artist|LicenseShortName|LicenseUrl|ImageDescription|Categories",
+    format:"json",formatversion:"2",origin:"*"});
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),8000);
+  try {
+    const response=await fetch("https://commons.wikimedia.org/w/api.php?"+params.toString(),
+      {credentials:"omit",referrerPolicy:"no-referrer",redirect:"error",signal:controller.signal});
+    if(!response.ok) return null;
+    return chooseCommonsPhoto(await response.json(),subject);
+  } finally { clearTimeout(timeout); }
+}
+function photoAnchor(label,url) {
+  const a=el("a",label); a.href=url; a.target="_blank"; a.rel="noopener noreferrer"; a.referrerPolicy="no-referrer";
+  return a;
+}
+function appendPhotoControl(node,group) {
+  const subject=photoSubject(group);
+  if(!subject) return;
+  const panel=el("div",undefined,"place-photo");
+  const button=el("button","Load photo","secondary photo-load");
+  button.type="button";
+  button.title="Search Wikimedia Commons for this public place; sends its name and location to Wikimedia";
+  button.setAttribute("aria-label","Load Wikimedia Commons photo for "+subject.name+" (external request)");
+  const note=el("p","Wikimedia receives the public place name and location when you load a photo.","visual-note photo-notice");
+  const status=el("p","","visual-note photo-status"); status.setAttribute("role","status");
+  button.addEventListener("click",async()=>{
+    if(button.disabled) return;
+    button.disabled=true; button.textContent="Loading photo…"; status.textContent="";
+    try {
+      const photo=await loadCommonsPhoto(subject);
+      if(!photo) { status.textContent="No matching reusable photo found."; button.textContent="Photo unavailable"; return; }
+      const figure=el("figure",undefined,"photo-figure");
+      const img=el("img",undefined,"travel-photo");
+      img.alt=photo.title; img.loading="lazy"; img.decoding="async"; img.referrerPolicy="no-referrer";
+      const caption=el("figcaption",undefined,"photo-credit");
+      caption.append(photoAnchor("Photo source",photo.source),document.createTextNode(" · "+photo.author+" · "),
+        photoAnchor(photo.licenseName,photo.license),document.createTextNode(" · Match by title/location; check source."));
+      img.addEventListener("error",()=>{figure.hidden=true;status.textContent="Photo could not be loaded.";});
+      figure.append(img,caption); panel.append(figure); img.src=photo.image;
+      button.hidden=true; note.hidden=true;
+    } catch (_) { status.textContent="Photo lookup unavailable. Your trip advice is unchanged."; button.textContent="Photo unavailable"; }
+  });
+  panel.append(button,note,status); node.append(panel);
+}
+
 // Split existing canonical renderer labels, without summarizing or changing
 // the text. Unknown layouts keep the original single paragraph.
 function detailParagraph(node, text, className="visual-detail") {
@@ -231,17 +342,37 @@ function visualCards(table, index, presentation) {
     const header=el("h3",undefined,"visual-card-title");
     inline(header,row[0]); top.append(header);
     item.append(top);
+    const group=rowLinkGroup(presentation,index,i,row[0]);
+    if(!isTimeline) appendPhotoControl(item,group);
     for(let j=1;j<row.length;j++){
       if (table.kind==="hotels" && j===1) detailParagraph(item,row[j],"visual-location");
       else if (isTimeline) itineraryDetails(item,row[j]);
       else labelledDetails(item,row[j],table.kind);
     }
-    appendPlaceLinks(item,rowLinkGroup(presentation,index,i,row[0]));
+    appendPlaceLinks(item,group);
     container.append(item);
   });
   if (container.querySelector(".place-links"))
     container.append(el("p","Map links search by name; confirm the correct place. Directions let you choose your origin.","visual-note"));
   return container;
+}
+function appendCostDistribution(box, table, points, upperSum) {
+  const canvas=el("canvas",undefined,"cost-distribution");
+  canvas.width=640; canvas.height=24;
+  // The textual shares and exact estimates below remain accessible even if
+  // the canvas is unsupported or unavailable. No inline style or chart CDN.
+  const ctx=typeof canvas.getContext==="function" ? canvas.getContext("2d") : null;
+  if(!ctx) return;
+  const colors=["#176b59","#397fb0","#bc8b42","#8267a8","#637f70","#bd6955"];
+  let left=0;
+  points.forEach((p,i)=>{
+    const end=i===points.length-1?canvas.width:left+canvas.width*p.max/upperSum;
+    ctx.fillStyle=colors[i]; ctx.fillRect(left,0,end-left,canvas.height); left=end;
+  });
+  canvas.setAttribute("role","img");
+  canvas.setAttribute("aria-label","Distribution of displayed upper estimates: "+table.rows.map((r,i)=>
+    r[0]+" "+(100*points[i].max/upperSum).toFixed(1)+" percent").join(", "));
+  box.append(canvas);
 }
 function visualCostChart(table, index, presentation) {
   if (!Array.isArray(presentation?.cost_charts) || presentation.cost_charts.length > 4) return null;
@@ -261,17 +392,29 @@ function visualCostChart(table, index, presentation) {
   // Defensive parity: compare the bars to the canonical rendered currency
   // and amounts; malformed metadata falls back to the unchanged cost table.
   const amount = /^(?:([A-Z]{3}) )([0-9,]+(?:\.\d+)?)(?:–([A-Z]{3}) ([0-9,]+(?:\.\d+)?))? \(illustrative whole-party estimate\)\./;
-  if (table.rows.some((row,i)=>{
+  if (new Set(table.rows.map(row=>row[0])).size!==table.rows.length || table.rows.some((row,i)=>{
     const m=row[1]?.match(amount);
     return !m || m[1]!==chart.currency || (m[3] && m[3]!==chart.currency) ||
       Number(m[2].replaceAll(",",""))!==points[i].min ||
       Number((m[4]||m[2]).replaceAll(",",""))!==points[i].max;
   })) return null;
+  const upperSum=points.reduce((sum,p)=>sum+p.max,0);
   const box=el("div",undefined,"cost-visual");
-  box.append(el("p","Estimated cost by category ("+chart.currency+"). Bars show upper estimates on a common scale; not a total.","visual-note"));
+  box.append(el("p","Estimated costs ("+chart.currency+"). Lower and upper estimates use the same scale; not a total. Shares are based on the displayed upper estimates, not your trip budget.","visual-note"));
+  appendCostDistribution(box,table,points,upperSum);
+  const legend=el("div",undefined,"cost-legend");
+  legend.append(el("span","Lower estimate","cost-legend-lower"),el("span","Upper estimate","cost-legend-upper"));
+  box.append(legend);
   table.rows.forEach((row,i)=>{
     const card=el("div",undefined,"cost-row");
-    const title=el("h3",undefined,"visual-card-title"); inline(title,row[0]); card.append(title);
+    const heading=el("div",undefined,"cost-heading");
+    const title=el("h3",undefined,"visual-card-title"); inline(title,row[0]);
+    const share=(100*points[i].max/upperSum).toFixed(1)+"%";
+    heading.append(title,el("span",share,"cost-share cost-category-"+i)); card.append(heading);
+    const lower=el("meter",undefined,"cost-min-meter");
+    lower.min=0; lower.max=scale; lower.value=points[i].min;
+    lower.setAttribute("aria-label",row[0]+" lower estimate, "+chart.currency);
+    card.append(lower);
     const meter=el("meter",undefined,"cost-meter");
     meter.min=0; meter.max=scale; meter.value=points[i].max;
     meter.setAttribute("aria-label",row[0]+" upper estimate, "+chart.currency);
@@ -315,6 +458,7 @@ function appendStandaloneLinks(bubble, presentation, message) {
   if(groups.length!==1) return;
   const panel=el("div",undefined,"standalone-place");
   panel.append(el("h3",groups[0].label,"visual-card-title"));
+  appendPhotoControl(panel,groups[0]);
   if(appendPlaceLinks(panel,groups[0])) {
     panel.append(el("p","Map links search by name; confirm the correct place.","visual-note"));
     bubble.append(panel);

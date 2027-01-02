@@ -71,3 +71,32 @@
 .bubble .day-activities { padding-left: 19px; margin: 5px 0 4px; font-size: 13px; line-height: 1.5; }
 .bubble .day-activities li { margin: 3px 0; }
 .bubble .travel-card .visual-location { margin: 0 0 3px; }
+
+/* Optional sourced place photos and range-aware cost graphics. */
+.place-photo { margin: 4px 0 9px; }
+.photo-load { font-size: 12px; padding: 6px 10px; }
+.bubble .photo-notice, .bubble .photo-status { margin: 4px 0 0; font-size: 11px; }
+.photo-status:empty { display: none; }
+.photo-figure { margin: 6px 0 8px; }
+.travel-photo { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #edf2ed; border-radius: 9px; }
+.bubble .photo-credit { font-size: 11px; color: #687c73; line-height: 1.45; overflow-wrap: anywhere; padding: 5px 0 0; }
+.cost-heading { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.cost-share { font-size: 13px; font-weight: 700; color: #176b59; font-variant-numeric: tabular-nums; }
+.cost-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: #687c73; }
+.cost-legend span::before { content: ""; display: inline-block; width: 12px; height: 9px; border-radius: 2px; margin-right: 5px; }
+.cost-legend-lower::before { background: #a9c5b4; }
+.cost-legend-upper::before { background: #3d9378; }
+.cost-min-meter { width: 100%; height: 10px; margin: 5px 0 0; accent-color: #a9c5b4; }
+.cost-min-meter::-webkit-meter-bar { background: #edf2ed; border: 0; border-radius: 6px; }
+.cost-min-meter::-webkit-meter-optimum-value { background: #a9c5b4; border-radius: 6px; }
+.cost-min-meter::-moz-meter-bar { background: #a9c5b4; border-radius: 6px; }
+.cost-row .cost-meter { margin-top: 1px; display: block; }
+
+.cost-distribution { width: 100%; height: 22px; border-radius: 7px; display: block; }
+.cost-share::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+.cost-category-0::before { background: #176b59; }
+.cost-category-1::before { background: #397fb0; }
+.cost-category-2::before { background: #bc8b42; }
+.cost-category-3::before { background: #8267a8; }
+.cost-category-4::before { background: #637f70; }
+.cost-category-5::before { background: #bd6955; }
