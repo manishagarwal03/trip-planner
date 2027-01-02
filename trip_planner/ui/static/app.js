@@ -112,6 +112,84 @@ function rowLinkGroup(presentation, tableIndex, rowIndex, name) {
   const groups = presentation.place_actions.filter(g=>g?.table_index===tableIndex && g?.row_index===rowIndex && g.label===name);
   return groups.length===1 ? groups[0] : null;
 }
+// Split existing canonical renderer labels, without summarizing or changing
+// the text. Unknown layouts keep the original single paragraph.
+function detailParagraph(node, text, className="visual-detail") {
+  const p=el("p",undefined,className);
+  inline(p,text);
+  node.append(p);
+}
+function labelledDetails(node, text, kind) {
+  const labels=kind==="destinations"
+    ? ["Highlights:", "Nonstop route indicated.", "Nonstop route reported, not confirmed.", "Source-reported maximum flight duration:",
+       "Source-reported drive estimate:", "Estimated maximum flight duration (source estimate):",
+       "Estimated drive (source estimate):", "Still to verify:", "Checks:"]
+    : ["Family-friendly:", "Parking:", "Vegetarian breakfast:", "Other relevant amenities:",
+       "Indicative nightly rate:", "Indicative nightly price:", "Comparable nightly pricing is not established.",
+       "At that rate,", "This is not the family total;", "Even one room at this rate",
+       "If one room at this rate", "The price unit is unclear;",
+       "The price and budget currencies differ;", "Room occupancy, taxes, inclusions and availability are unconfirmed."];
+  // The typed hotel renderer repeats positive amenity statuses inside
+  // its generated budget suffix. In the visual only, remove those exact
+  // duplicates when the same positive status was already shown for this
+  // hotel. A negative/unknown status never qualifies. The original table
+  // and copied answer retain the full text.
+  if(kind==="hotels"){
+    const suffix=text.match(/((?: Family facilities indicated\.)?(?: Parking indicated\.)?(?: Vegetarian breakfast indicated\.)?) Room occupancy, taxes, inclusions and availability are unconfirmed\./);
+    if(suffix && suffix[1]){
+      const head=text.slice(0,suffix.index);
+      let repeated=suffix[1];
+      for(const [status,sentence] of [
+        ["Family-friendly: indicated"," Family facilities indicated."],
+        ["Parking: indicated"," Parking indicated."],
+        ["Vegetarian breakfast: indicated"," Vegetarian breakfast indicated."]]){
+        if(head.includes(status+".") || head.includes(status+" · "))
+          repeated=repeated.replace(sentence,"");
+      }
+      text=head+repeated+text.slice(suffix.index+suffix[1].length);
+    }
+  }
+  // A label must occur at a canonical sentence boundary; e.g. Parking
+  // within a status sentence or rate basis is not split.
+  const boundaries=[];
+  for (const label of labels) {
+    let start=text.indexOf(label);
+    while (start!==-1) {
+      if (start>0 && text.slice(start-2,start)===". ") boundaries.push(start);
+      start=text.indexOf(label,start+label.length);
+    }
+  }
+  const starts=[0,...new Set(boundaries.sort((a,b)=>a-b)),text.length];
+  for(let i=0;i<starts.length-1;i++){
+    const part=text.slice(starts[i],starts[i+1]).trim();
+    if (!part) continue;
+    const price=/^(?:Indicative nightly (?:rate|price):|At that rate,)/.test(part);
+    const caution=/^(?:Still to verify:|Checks:|This is not the family total;|Even one room at this rate|If one room at this rate|The price unit is unclear;|The price and budget currencies differ;|Room occupancy, taxes, inclusions and availability are unconfirmed\.)/.test(part);
+    detailParagraph(node,part,"visual-detail"+(price?" visual-rate":caution?" visual-qualification":""));
+  }
+}
+function itineraryDetails(node, text) {
+  // Only split the canonical day format. Keep every activity and all
+  // travel/consideration notes, including negative qualifications.
+  if (!text.startsWith("- ")) return detailParagraph(node,text);
+  const markers=[...text.matchAll(/ (Travel: |Keep in mind: )/g)];
+  if (markers.length>2 || new Set(markers.map(m=>m[1])).size!==markers.length ||
+      (markers.length===2 && markers[0][1]!=="Travel: ")) return detailParagraph(node,text);
+  const end=markers.length?markers[0].index:text.length;
+  const activities=text.slice(2,end).split(" - ");
+  if (activities.some(a=>!a.trim())) return detailParagraph(node,text);
+  const list=el("ul",undefined,"day-activities");
+  for(const activity of activities){
+    const li=el("li"); inline(li,activity); list.append(li);
+  }
+  // All activities remain visible: a safety condition can occur inside
+  // any activity. Compactness comes from layout, not discarding words.
+  node.append(list);
+  markers.forEach((marker,i)=>{
+    const part=text.slice(marker.index+1,i+1<markers.length?markers[i+1].index:text.length);
+    detailParagraph(node,part,"visual-detail "+(marker[1]==="Travel: "?"visual-travel":"visual-qualification"));
+  });
+}
 function visualCards(table, index, presentation) {
   const isTimeline=table.kind==="itinerary";
   const container=el("div",undefined,isTimeline?"travel-timeline":"travel-cards");
@@ -128,8 +206,9 @@ function visualCards(table, index, presentation) {
     inline(header,row[0]); top.append(header);
     item.append(top);
     for(let j=1;j<row.length;j++){
-      const body=el("p",undefined,table.kind==="hotels" && j===1?"visual-location":"visual-detail");
-      inline(body,row[j]); item.append(body);
+      if (table.kind==="hotels" && j===1) detailParagraph(item,row[j],"visual-location");
+      else if (isTimeline) itineraryDetails(item,row[j]);
+      else labelledDetails(item,row[j],table.kind);
     }
     appendPlaceLinks(item,rowLinkGroup(presentation,index,i,row[0]));
     container.append(item);
@@ -171,7 +250,10 @@ function visualCostChart(table, index, presentation) {
     meter.min=0; meter.max=scale; meter.value=points[i].max;
     meter.setAttribute("aria-label",row[0]+" upper estimate, "+chart.currency);
     card.append(meter);
-    const detail=el("p",undefined,"visual-detail"); inline(detail,row[1]); card.append(detail);
+    const price=row[1].match(amount)[0];
+    detailParagraph(card,price,"visual-detail visual-rate");
+    const assumptions=row[1].slice(price.length).trim();
+    if(assumptions) detailParagraph(card,assumptions,"visual-detail visual-qualification");
     box.append(card);
   });
   return box;

@@ -104,6 +104,12 @@ Return each marker once, on its own line, in the supplied order, with blank
 lines before and after; do not reproduce, simplify or rewrite its rows.
 Use the surrounding prose only for a direct answer or useful trade-off and
 one short closing takeaway as the last paragraph (under 450 characters).
+Treat the fixed table as the detail: aim for one opening sentence and one
+closing sentence, not a second summary of each row. If the answer is a single
+choice, name it first; don't re-list all alternatives outside the table.
+Prefer plain travel language ("check with the hotel", "estimated drive",
+"not confirmed") over research terminology. Copy exact protected text and
+all material qualifications even if they exceed these length targets.
 Leave a blank line before it. Avoid repeating the rows in prose. If required
 labels or text are already present inside a fixed table they are preserved
 by the application; do not repeat them unless needed for the opening answer.

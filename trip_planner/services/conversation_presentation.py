@@ -109,7 +109,7 @@ def _limits(items):
 def _candidate_gaps(c, ctx):
     gaps = []
     if not c.evidence_ids:
-        gaps.append("related source evidence")
+        gaps.append("reliable supporting sources")
     if ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is None:
         gaps.append("flight duration in both directions")
     if ctx.constraints.direct_flights_only and c.nonstop is not True:
@@ -117,7 +117,7 @@ def _candidate_gaps(c, ctx):
     if ctx.max_drive_hours is not None and c.estimated_drive_hours is None:
         gaps.append("driving duration")
     if ctx.travel_scope and not ctx.origin_country:
-        gaps.append("geographic eligibility")
+        gaps.append(f"whether the trip meets your {ctx.travel_scope} requirement")
     if ctx.notes:
         gaps.append("additional stated requirements")
     return gaps
@@ -138,11 +138,11 @@ def _candidate_detail(c, ctx, footnotes, *, recommendation=False, comparison=Fal
     if experiences:
         lines.append("Highlights: " + experiences + ".")
     if c.nonstop is True:
-        lines.append("Nonstop route indicated.")
+        lines.append("Nonstop route reported, not confirmed.")
     if c.estimated_max_flight_hours is not None:
-        lines.append(f"Source-reported maximum flight duration: {c.estimated_max_flight_hours:g}h (check both directions).")
+        lines.append(f"Estimated maximum flight duration (source estimate): {c.estimated_max_flight_hours:g}h (check both directions).")
     if c.estimated_drive_hours is not None:
-        lines.append(f"Source-reported drive estimate: {c.estimated_drive_hours:g}h (not live traffic).")
+        lines.append(f"Estimated drive (source estimate): {c.estimated_drive_hours:g}h (not live traffic).")
     if gaps:
         lines.append("Still to verify: " + ", ".join(gaps) + ".")
     if c.feasibility_questions:
@@ -371,15 +371,7 @@ def shareable_itinerary(report, ctx, footnotes):
         facts.append(", ".join(ctx.mobility_preferences))
     if ctx.preferences.dietary_preferences:
         facts.append(", ".join(ctx.preferences.dietary_preferences))
-    lines = ["**Trip at a glance**", " · ".join(x for x in facts if x) or "Saved trip details",
-             "**Suggested itinerary**"]
-    if ctx.duration_days and {d.day for d in report.days} != set(range(1, ctx.duration_days + 1)):
-        lines.append("The saved itinerary is incomplete; only the recorded days are shown.")
-    for day in normalized.days:
-        parts = ["; ".join(day.activities), day.transport_notes or "",
-                 "Check: " + "; ".join(day.considerations) if day.considerations else ""]
-        detail = " — ".join(x for x in parts if x) or "No detailed activities recorded."
-        lines.append(f"**Day {day.day}: {day.title}**\n" + detail + footnotes.cite(day.evidence_ids))
+    lines = ["**Trip at a glance**", " · ".join(x for x in facts if x) or "Saved trip details"]
     budget = ctx.constraints.total_budget
     if budget:
         lines.append(f"**Trip budget:** {budget.currency} {budget.amount:,}")
@@ -388,6 +380,15 @@ def shareable_itinerary(report, ctx, footnotes):
         total = cost_rows[-1]
         lines.append(f"**{total.title}:** {total.detail}" + footnotes.cite(
             [eid for item in report.cost_items for eid in item.evidence_ids]))
+    lines.append("**Suggested itinerary**")
+    if ctx.duration_days and {d.day for d in report.days} != set(range(1, ctx.duration_days + 1)):
+        lines.append("The saved itinerary is incomplete; only the recorded days are shown.")
+    for day in normalized.days:
+        parts = ["\n".join("- " + a for a in day.activities),
+                 "Travel: " + day.transport_notes if day.transport_notes else "",
+                 "Keep in mind: " + " ".join(day.considerations) if day.considerations else ""]
+        detail = "\n".join(x for x in parts if x) or "No detailed activities recorded."
+        lines.append(f"**Day {day.day}: {day.title}**\n" + detail + footnotes.cite(day.evidence_ids))
     # All non-cost findings and limitations survive; don't copy duplicate
     # category details or replace actual constraints with a generic warning.
     cost_titles = {f.title for f in cost_rows}
@@ -395,7 +396,7 @@ def shareable_itinerary(report, ctx, footnotes):
         if f.title not in cost_titles:
             lines.append(f"**{f.title}** — {f.detail}" + footnotes.cite(f.evidence_ids))
     lines.extend(normalized.limitations)
-    lines.append("**Bottom line:** This is your saved provisional plan, not a fresh lookup or a booking confirmation. Confirm opening hours, route conditions, availability and costs before committing.")
+    lines.append("**Bottom line:** This is your saved plan, not a fresh check of current information or a booking confirmation. Confirm opening hours, route conditions, availability and costs before committing.")
     return "\n\n".join(lines)
 
 

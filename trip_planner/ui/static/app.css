@@ -63,3 +63,11 @@
   .bubble .place-link { min-height: 34px; display: flex; align-items: center; }
   .visual-controls .visual-toggle { min-height: 34px; }
 }
+
+/* Phase 5F.2: scan-friendly facts, with every qualifier still visible. */
+.bubble .visual-rate { font-weight: 650; color: #244238; }
+.bubble .visual-qualification { background: #f3f6f2; border-left: 2px solid #a9c5b4; padding: 6px 8px; border-radius: 0 5px 5px 0; font-size: 12px; }
+.bubble .visual-travel { color: #365b4e; font-weight: 550; }
+.bubble .day-activities { padding-left: 19px; margin: 5px 0 4px; font-size: 13px; line-height: 1.5; }
+.bubble .day-activities li { margin: 3px 0; }
+.bubble .travel-card .visual-location { margin: 0 0 3px; }

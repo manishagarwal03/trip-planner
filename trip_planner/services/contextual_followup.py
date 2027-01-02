@@ -161,9 +161,9 @@ def priced_choice(hotels, ctx, *, valid_ids):
 def value_reply(hotels, ctx, footnotes, *, valid_ids):
     choice = priced_choice(hotels, ctx, valid_ids=valid_ids)
     if choice is None:
-        return ("I can't identify one best-value stay from the retained quotes. "
-                "Comparable family-room rates and inclusions for your dates are needed. "
-                "The nightly rate alone does not establish affordability for the whole trip.", None)
+        return ("I can't identify one best-value stay from the available prices. "
+                "We need comparable family-room rates and inclusions for your dates. "
+                "The nightly rate alone doesn't tell us whether the whole trip fits your budget.", None)
     finding = hotel_budget_findings([choice], ctx)[0]
     footnotes.associate_place("hotels", choice.name, choice.location, choice.evidence_ids + finding.evidence_ids, single=True)
     return (f"**My provisional pick: {choice.name}.**\n\n"
@@ -187,8 +187,8 @@ def hotel_activities_reply(hotel, footnotes):
     if not hotel.amenities:
         return (f"I don't have retained activity details for {hotel.name}. "
                 "I can research the resort's activities if you would like.")
-    return (f"**At {hotel.name}**\n\nThe earlier resort research indicated: "
-            + "; ".join(hotel.amenities[:8]) + "." + footnotes.cite(hotel.evidence_ids)
+    return (f"**At {hotel.name}**\n\nActivities and facilities reported at the resort:\n"
+            + "\n".join("- " + item for item in hotel.amenities[:8]) + footnotes.cite(hotel.evidence_ids)
             + "\n\nConfirm which facilities are currently open, suitable for your child and included in your stay. "
             "These are resort facilities, not activities around the destination.")
 
