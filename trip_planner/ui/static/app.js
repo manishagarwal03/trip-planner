@@ -302,8 +302,36 @@ function labelledDetails(node, text, kind) {
     if (!part) continue;
     const price=/^(?:Indicative nightly (?:rate|price):|At that rate,)/.test(part);
     const caution=/^(?:Still to verify:|Checks:|This is not the family total;|Even one room at this rate|If one room at this rate|The price unit is unclear;|The price and budget currencies differ;|Room occupancy, taxes, inclusions and availability are unconfirmed\.)/.test(part);
+    // The canonical amenity sentence has explicit status labels and separators.
+    // Keep the exact wording and punctuation; unfamiliar or qualified forms
+    // remain ordinary prose rather than being interpreted as a positive badge.
+    if (kind==="hotels" && renderAmenityStatuses(node,part)) continue;
+    const key=part.match(/^(Highlights:|Other relevant amenities:|Estimated drive \(source estimate\):|Source-reported drive estimate:|Estimated maximum flight duration \(source estimate\):|Source-reported maximum flight duration:)( +)(.+)$/);
+    if (key) {
+      const p=el("p",undefined,"visual-detail visual-key-fact");
+      p.append(el("strong",key[1]),document.createTextNode(key[2]));
+      inline(p,key[3]); node.append(p); continue;
+    }
     detailParagraph(node,part,"visual-detail"+(price?" visual-rate":caution?" visual-qualification":""));
   }
+}
+function renderAmenityStatuses(node, text) {
+  // Only an entire canonical status sentence is interpreted. In particular,
+  // "indicated, but ..." must not be styled as an uncomplicated positive.
+  const m=text.match(/^((?:Family-friendly|Parking|Vegetarian breakfast): (?:indicated|not verified|not indicated)(?: · (?:Family-friendly|Parking|Vegetarian breakfast): (?:indicated|not verified|not indicated))*)\.(?: (.*))?$/);
+  if (!m) return false;
+  const statuses=m[1].split(" · ");
+  if (statuses.length<2 || new Set(statuses.map(s=>s.split(":")[0])).size!==statuses.length) return false;
+  const p=el("p",undefined,"visual-detail amenity-status-line");
+  statuses.forEach((status,i)=>{
+    if(i) p.append(document.createTextNode(" · "));
+    // Use neutral styling for ALL statuses: indicated does not mean verified.
+    p.append(el("span",status,"amenity-status"));
+  });
+  p.append(document.createTextNode("."));
+  node.append(p);
+  if(m[2]) detailParagraph(node,m[2]);
+  return true;
 }
 function itineraryDetails(node, text) {
   // Only split the canonical day format. Keep every activity and all

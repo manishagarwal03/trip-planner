@@ -100,3 +100,8 @@
 .cost-category-3::before { background: #8267a8; }
 .cost-category-4::before { background: #637f70; }
 .cost-category-5::before { background: #bd6955; }
+
+/* Keep facts legible without making unverified amenities look confirmed. */
+.bubble .amenity-status-line { line-height: 1.9; }
+.bubble .amenity-status { display: inline; background: #f0f4f1; border-radius: 4px; padding: 2px 4px; font-size: 12px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.bubble .visual-key-fact strong { color: #244238; font-weight: 650; }

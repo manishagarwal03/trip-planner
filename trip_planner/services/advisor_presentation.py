@@ -121,6 +121,29 @@ def project_tables(draft, labels=()):
     return "\n\n".join(output), AdvisorPresentation(tables=tables)
 
 
+def compact_table_framing(answer, tables):
+    """Drop only an empty introductory sentence before a matching exact table.
+
+    Never shorten a claim, price, warning, required question or table row.
+    Unsupported layouts stay unchanged.
+    """
+    if not tables or any(answer.count(t.markdown()) != 1 for t in tables):
+        return answer
+    blocks = answer.split("\n\n")
+    if len(blocks) < 2 or blocks[1] != tables[0].markdown():
+        return answer
+    empty_leads = {
+        "destinations": {"Here are your options.", "Here are the options."},
+        "hotels": {"Here are your options.", "Here are the options.", "Here are the hotel options."},
+        "hotel_comparison": {"Here is the comparison."},
+        "itinerary": {"Here is your itinerary."},
+        "costs": {"Here is the cost breakdown.", "Here is the estimated cost breakdown."},
+    }
+    if blocks[0] in empty_leads.get(tables[0].kind, set()):
+        return "\n\n".join(blocks[1:])
+    return answer
+
+
 def table_markers(tables):
     return {f"[[TABLE_{i}]]": table.markdown() for i, table in enumerate(tables, 1)}
 

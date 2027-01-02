@@ -26,7 +26,7 @@ from trip_planner.services.conversation_presentation import (
     missing_itinerary_places, protect_itinerary_budget, retained_hotel_transport_fallback,
 )
 from trip_planner.services.response_synthesis import safe_request, report_anchors, strip_citations, advisor_question
-from trip_planner.services.advisor_presentation import project_tables
+from trip_planner.services.advisor_presentation import compact_table_framing, project_tables
 from trip_planner.services.rich_presentation import enrich_presentation
 from trip_planner.services.direct_lookup import DirectLookupSession, parse_lookup
 from trip_planner.services.lookup_policy import validate_lookup, LookupClarification
@@ -486,13 +486,15 @@ class ConversationFlow(Flow[TurnState]):
         if not question:
             final_question = advisor_question(final_question, self.state.message, state.history,
                                               context=state.context,
-                                              completed_actions=self.state.actions if (tables and any(t.kind == "itinerary" for t in tables)) else ())
+                                              completed_actions=self.state.actions if (tables and any(t.kind == "itinerary" for t in tables)) else (),
+                                              completed_views=[t.kind for t in tables])
         if tables:
             self.state.routing["presentation_table_count"] = len(tables)
             self.state.routing["presentation_takeaway"] = bool(re.search(
                 r"(?im)^\*\*(?:Bottom line|My pick|My advice):", answer))
         cleaned = strip_citations(answer)
         if can_present:
+            cleaned = compact_table_framing(cleaned, tables)
             self._presentation = enrich_presentation(self._presentation, cleaned, footnotes)
             if self._presentation:
                 self.state.routing["presentation_link_groups"] = len(self._presentation.place_actions)

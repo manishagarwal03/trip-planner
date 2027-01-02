@@ -105,7 +105,10 @@ lines before and after; do not reproduce, simplify or rewrite its rows.
 Use the surrounding prose only for a direct answer or useful trade-off and
 one short closing takeaway as the last paragraph (under 450 characters).
 Treat the fixed table as the detail: aim for one opening sentence and one
-closing sentence, not a second summary of each row. If the answer is a single
+closing sentence, not a second summary of each row. If there is no useful
+opening fact, begin with the table instead of "Here are the options". Keep
+any conditional recommendation conditional, and never manufacture a winner
+when the draft cannot establish one. If the answer is a single
 choice, name it first; don't re-list all alternatives outside the table.
 Prefer plain travel language ("check with the hotel", "estimated drive",
 "not confirmed") over research terminology. Copy exact protected text and
@@ -118,6 +121,8 @@ Default to no optional follow-up. Ask one short question only if it genuinely
 helps the traveller take the next step or resolve a material uncertainty.
 Never ask for a detail already supplied, propose multiple unrelated actions
 in a yes/no question, repeat an earlier offer, or ask "anything else?".
+Do not offer to repeat a comparison, cost breakdown or itinerary just delivered.
+For a short factual answer, end after the answer unless clarification is needed.
 For a final/shareable answer, a request for no follow-ups, or when
 optional_follow_up_allowed is false, leave follow_up_question empty.
 If required_question is present, leave follow_up_question empty (the
@@ -150,13 +155,16 @@ def strip_citations(text):
 def optional_follow_up_allowed(message):
     """Honor explicit closure, not a general intent classifier."""
     return not bool(re.search(
-        r"\b(?:final (?:trip plan|itinerary|summary|answer)|"
+        r"\b(?:final (?:trip plan|plan|itinerary|summary|answer)|"
+        r"shareable (?:trip plan|plan|itinerary|summary)|"
+        r"(?:summary|plan|itinerary) (?:that )?I can (?:share|send|forward)|"
+        r"no more questions|"
         r"(?:share|send|forward) (?:it|this|the plan) (?:with|to)|"
         r"(?:no|without) (?:any )?follow[ -]?up(?: questions?)?|"
         r"(?:do not|don't) ask (?:any |more )?questions)\b", message, re.I))
 
 
-def advisor_question(question, message, history=(), *, context=None, completed_actions=()):
+def advisor_question(question, message, history=(), *, context=None, completed_actions=(), completed_views=()):
     """Drop optional closing/repeated questions without touching prerequisites."""
     if not question or not optional_follow_up_allowed(message):
         return ""
@@ -165,16 +173,18 @@ def advisor_question(question, message, history=(), *, context=None, completed_a
     key = normalized(q)
     if not key or re.fullmatch(r"(?:is there )?(?:anything else|any other questions)(?: i can help(?: you)? with)?[?!. ]*", q, re.I):
         return ""
+    if re.fullmatch(r"(?:would you like|do you want) (?:me to )?(?:help|assist)(?: you)? with anything else[?!. ]*", q, re.I):
+        return ""
     # Only suppress straightforward optional requests for already-known
     # fields. Questions about a new or more specific choice stay eligible.
     ctx = context or {}
     if hasattr(ctx, "model_dump"):
         ctx = ctx.model_dump(mode="json")
     known_patterns = (
-        (bool(ctx.get("start_date") and ctx.get("return_date")), r"(?:what (?:are|will be) (?:your |the )?(?:specific |exact )?(?:travel )?dates|when (?:are|will) you (?:travel|travelling|traveling))"),
+        (bool(ctx.get("start_date") and ctx.get("return_date")), r"(?:what (?:are|will be) (?:your |the )?(?:specific |exact )?(?:travel )?dates|when (?:are|will) you (?:travel|travelling|traveling)|(?:could|can) you (?:share|confirm) (?:your |the )?(?:exact |specific )?travel dates|when would you like to travel)"),
         (bool(ctx.get("duration_days")), r"how many days (?:are you|will you|do you|would you)"),
         (bool(ctx.get("party_size") or ((ctx.get("travellers") or {}).get("adults") is not None and (ctx.get("travellers") or {}).get("children_count") is not None)), r"how many (?:people|travellers|travelers|adults and children)"),
-        (bool((ctx.get("constraints") or {}).get("total_budget")), r"what is your (?:total |overall |trip )?budget"),
+        (bool((ctx.get("constraints") or {}).get("total_budget")), r"what is your (?:total |overall |trip )?budget(?: for (?:the|your) (?:entire |whole )?trip)?[?!. ]*$"),
         (bool(ctx.get("origin")), r"where (?:are you|will you be) (?:travelling|traveling|departing|starting) from"),
         (bool(ctx.get("destination")), r"where (?:would you like|do you want|are you planning) to (?:go|travel)"),
     )
@@ -183,6 +193,17 @@ def advisor_question(question, message, history=(), *, context=None, completed_a
     action_names = {getattr(a, "value", a) for a in completed_actions}
     if "itinerary" in action_names and re.fullmatch(
             r"(?:Would you like (?:me to |help (?:with )?)|Shall I |Should I )(?:create|build|plan|draft|structure) (?:a |your |the )?(?:[\w-]+ )?(?:daily |day-by-day )?itinerary[? ]*", q, re.I):
+        return ""
+    # Only exact, generic offers to repeat a view actually rendered this turn.
+    # More specific offers (cheaper hotels, a revised budget, etc.) stay valid.
+    views = set(completed_views)
+    repeat_offer = {
+        "costs": r"(?:would you like (?:me to provide |me to give you |a |an )?|shall I provide (?:a |an )?)(?:a |an )?(?:estimated |approximate )?(?:cost|budget) breakdown",
+        "hotels": r"(?:would you like (?:me to suggest |me to recommend |some )?|shall I suggest )(?:some )?(?:hotel|resort|accommodation) (?:options|recommendations)",
+        "hotel_comparison": r"(?:would you like me to compare|shall I compare) (?:these |the )?(?:hotels|resorts)",
+    }
+    if any(kind in views and re.fullmatch(pattern + r"[?!. ]*", q, re.I)
+           for kind, pattern in repeat_offer.items()):
         return ""
     for m in list(history)[-4:]:
         if m.role == "assistant" and key in normalized(m.text):
