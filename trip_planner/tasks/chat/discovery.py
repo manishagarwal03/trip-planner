@@ -26,6 +26,10 @@ travel_scope using origin_country; do not treat a driving limit as a flight limi
 When origin_country is absent and geographic scope matters, use existing
 search budget to retrieve a source explicitly qualifying the origin city and
 country (e.g., a route guide identifying the origin city, state, country).
+Use the first combined origin-geography/route query to seek that explicit
+qualification, not merely the destination country; use the remaining query
+for missing candidate-specific journey evidence. Standard alternate spellings
+of the same origin may appear in retrieved sources.
 Never guess the user's origin country from the candidate list.
 If compare_previous_candidates=true,
 compare ONLY prior_candidates (exact city/region and country names), and use

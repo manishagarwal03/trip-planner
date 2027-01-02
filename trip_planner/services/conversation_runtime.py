@@ -348,6 +348,8 @@ class ConversationRuntime:
             session.live = LiveResearchSession(session, shared, policy, action,
                                                conversation, task_input.message, narrow_exposure=True)
         session.required_research = required_research(action, task_input.pending_request or task_input.message)
+        if action == Capability.HOTEL and task_input.research_scope == "hotel_activities":
+            session.required_research = ("search",)
         restricted = bool(session.live and (session.live.limits or session.live.flight_schema_omitted))
         started = perf_counter()
 

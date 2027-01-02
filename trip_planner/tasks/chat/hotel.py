@@ -13,6 +13,19 @@ class HotelResearchTask(ResearchTask):
     maps_calls = 0
     expected_output = 'A concise HotelResearchReport with only relevant structured fields populated, up to ten generic findings if needed, evidence IDs, limitations and optional follow-up.'
     description = """
+When research_scope=hotel_activities, retained_hotel_names contains exactly one
+property. Research that exact property's on-site recreational activities for
+the confirmed party, using focused web searches (prefer the official resort
+site). Never substitute a nearby resort or destination attraction. Return only
+that one matching property in hotels, activity-specific amenities and relevant
+age, access, fee, seasonal and inclusion restrictions; leave price and unrelated
+facilities empty. Every activity requires related retrieved evidence; do not
+assume a pool, safari, nature walk, kids club or other activity from the resort
+category. Distinguish organized off-site experiences from on-site activities;
+do not describe nearby attractions as resort facilities. If no relevant
+evidence is returned, return no activities or no hotel; disclose the gap.
+Do not return recommended_areas or general findings for this scope.
+For other requests:
 When research_scope=hotel_compare, the supplied retained_hotel_names are the
 entire comparison set. Use previous_findings before searching. Search only the
 missing price/amenity facts for those exact properties, never look for alternatives.

@@ -4,11 +4,18 @@ from trip_planner.services.country_names import exact_country_name
 from trip_planner.services.candidate_validation import normalize_country
 
 
+# Narrow, reviewed alternate spellings and administrative qualifier for the
+# reproduced regression. Neither a bare city nor a candidate location proves
+# the origin country. The region must occur immediately next to the origin.
+_BENGALURU_NAMES = {"bengaluru", "bangalore"}
+
+
 def researched_origin_country(ctx, session):
     """Accept only an explicit origin-country qualification in retrieved text.
 
-    No candidate-country inference, geocoding guesses, or user identity
-    inference. Conflicting matches stay unresolved. Text is transient and
+    No candidate-country inference, bare-city guesses, or user identity
+    inference. Explicit Bengaluru/Bangalore + Karnataka is a reviewed city/region
+    pair; all other origins still require a country qualifier. Conflicting matches stay unresolved. Text is transient and
     never included in state, metrics, exports or synthesis.
     """
     if not ctx.travel_scope or ctx.origin_country or not ctx.origin:
@@ -18,14 +25,23 @@ def researched_origin_country(ctx, session):
         return None, []
     # Exact city followed by a comma or "in", then a recognized country;
     # also accept a single explicitly separated region (City, State, Country).
-    pattern = re.compile(r"(?<!\w)" + re.escape(city) +
-                         r"(?:\s*,\s*|\s+in\s+)([^\n.!?;:]{1,100})", re.I)
+    bengaluru = city.casefold() in _BENGALURU_NAMES
+    city_pattern = (r"(?:Bengaluru|Bangalore)(?:\s*\((?:Bengaluru|Bangalore)\))?"
+                    if bengaluru else re.escape(city))
+    pattern = re.compile(r"(?<!\w)" + city_pattern +
+                         r"(?!\w)(?:\s*,\s*|\s+in\s+|\s*\(\s*|"
+                         r"\s+(?:is\s+)?(?:a city|the capital city|the capital)\s+(?:of|in)\s+)"
+                         r"([^\n.!?;:)]{1,100})", re.I)
     matches = {}
     for ref, text in getattr(session, "discovery_geography_text", {}).items():
         if ref not in session.evidence or session.evidence[ref].kind not in {"search", "extract"}:
             continue
         for m in pattern.finditer(text):
             parts = m.group(1).split(",")
+            # The region qualifier itself is evidence, not a lookup of a
+            # bare city. Treat contradictory explicit countries as conflicts.
+            if bengaluru and parts[0].strip().casefold() == "karnataka":
+                matches.setdefault(normalize_country("India"), ("India", []))[1].append(ref)
             for index, part in enumerate(parts[:2]):
                 if index and (exact_country_name(parts[0].strip())
                               or not re.fullmatch(r"[\w -]{1,35}", parts[0].strip())

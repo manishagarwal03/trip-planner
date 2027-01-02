@@ -18,7 +18,7 @@ NUMERIC = ("elapsed_seconds", "structured_attempts", "failed_structured_attempts
            "evidence_count", "provider_attempts", "synthesis_attempts",
            "input_payload_chars", "instruction_chars")
 FLAGS = ("failed", "research_reused", "context_handled_inline", "live_content_used",
-         "research_recovery_failed", "retained_report_preserved", "origin_country_researched",
+         "research_recovery_failed", "retained_report_preserved", "origin_country_researched", "activity_details_missing",
          "budget_estimate_complete")
 ROUTING_FLAGS = ("intent_guard_used", "context_extraction_failed", "context_optional_fallback",
                  "context_extraction_required", "context_extraction_performed",
@@ -43,7 +43,7 @@ def safe_metrics(metrics):
                                  "unexpected_alternative","invalid_table_marker","missing_takeaway","restricted_or_incomplete","deterministic_budget","deterministic_retained"}),
                              ("research_contract_status", {"complete","incomplete"}),
                              ("budget_assessment", {"unknown","exceeds","within_estimate","may_exceed"}),
-                             ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
+                             ("research_scope", {"hotel_compare", "budget_estimate", "activities_only", "hotel_activities"}),
                              ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear", "recap", "recap_unavailable", "comparison_offer", "accepted_hotel_offer"}),
                              ("status", {"ok","empty","partial","error","failed","denied","unavailable","invalid_arguments"})):
             if m.get(key) in allowed:
@@ -61,7 +61,7 @@ def safe_routing(routing):
     out = {k: routing[k] for k in ROUTING_FLAGS if type(routing.get(k)) is bool}
     for key, allowed in (("execution_type", {"direct_reply","clarification","tool","specialist"}),
                          ("direct_lookup", set(TOOLS)),
-                         ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
+                         ("research_scope", {"hotel_compare", "budget_estimate", "activities_only", "hotel_activities"}),
                              ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear", "recap", "recap_unavailable", "comparison_offer", "accepted_hotel_offer"}),
                          ("synthesis_status", {"applied","fallback","skipped"})):
         if routing.get(key) in allowed:

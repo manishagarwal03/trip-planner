@@ -182,12 +182,18 @@ def selected_hotel_reply(hotel, ctx, footnotes, cost_items=()):
             + "\n\nThis is a preference-based suggestion from the retained shortlist, not a verified best-value or booking result.")
 
 
-def hotel_activities_reply(hotel, footnotes):
-    if not hotel.amenities:
-        return (f"I don't have retained activity details for {hotel.name}. "
-                "I can research the resort's activities if you would like.")
+def hotel_activities_reply(hotel, footnotes, *, researched=False):
+    from trip_planner.services.hotel_activities import activity_amenities
+    activities = activity_amenities(hotel)
+    if not activities:
+        return (f"I couldn't confirm specific activities at {hotel.name}. "
+                "Check directly with the resort for child-friendly options; I won't assume that nearby attractions are on the property.")
+    restrictions = [x for x in hotel.limitations if re.search(
+        r"\b(?:activit\w*|age|child\w*|open\w*|clos\w*|supervis\w*|safari|walk\w*|pool|fees?|season\w*|book\w*|inclus\w*)\b", x, re.I)]
     return (f"**At {hotel.name}**\n\nActivities and facilities reported at the resort:\n"
-            + "\n".join("- " + item for item in hotel.amenities[:8]) + footnotes.cite(hotel.evidence_ids)
+            + "\n".join("- " + item for item in activities) + footnotes.cite(hotel.evidence_ids)
+            + ("\n\n" + " ".join(restrictions) if restrictions else "")
+            + ("\n\nI found only this one reported activity." if researched and len(activities) == 1 else "")
             + "\n\nConfirm which facilities are currently open, suitable for your child and included in your stay. "
             "These are resort facilities, not activities around the destination.")
 

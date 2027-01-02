@@ -35,8 +35,9 @@ from trip_planner.services.research_contract import guidance, required_research
 from trip_planner.services.budget import normalize_itinerary_costs, safe_hotel_comparison, cost_findings, assess_costs, hotel_budget_findings
 from trip_planner.services.budget import retained_cost_items, guard_hotel_shortlist, reconcile_itinerary_accommodation, strip_hotel_budget_annotations
 from trip_planner.services.geographic_resolution import researched_origin_country
+from trip_planner.services.hotel_activities import activity_amenities, has_retained_activities, scoped_activity_hotel
 from trip_planner.services.contextual_followup import (
-    BEST_VALUE, local_followup, accepted_offer, hotel_summaries, matched_hotel, priced_choice, value_reply, web_hotel_report, retained_budget_complete,
+    BEST_VALUE, local_followup, accepted_offer, hotel_summaries, matched_hotel, priced_choice, value_reply, web_hotel_report, retained_budget_complete, hotel_activities_reply,
 )
 
 
@@ -453,9 +454,10 @@ class ConversationFlow(Flow[TurnState]):
             # Do not require text from a report field omitted by that renderer.
             normalized = lambda s: " ".join(s.casefold().split())
             protected = [x for x in protected if normalized(strip_citations(x)) in normalized(strip_citations(source_draft))]
-            request = safe_request(state, self._accepted_offer.request if self._accepted_offer else self.state.message,
-                                   draft, labels, protected,
-                                   required_question=question or "", forbidden=forbidden, fixed_tables=tables)
+            accepted_offer = getattr(self, "_accepted_offer", None)
+            request = safe_request(
+                state, accepted_offer.request if accepted_offer else self.state.message, draft, labels, protected,
+                required_question=question or "",forbidden=forbidden, fixed_tables=tables,)
             try:
                 result, metric = synthesize(request)
             except Exception:
@@ -502,7 +504,23 @@ class ConversationFlow(Flow[TurnState]):
         state = self.state.conversation
         footnotes = SourceFootnotes()
         footnotes.add_evidence(state.evidence)
-        retained = retained_response(self._proposal, state, self._prior_context,
+        # An explicit, validated reference to a specific resort authorizes
+        # only a focused activity lookup if its retained facts are insufficient.
+        # Do not change the Concierge wire schema or trip location.
+        activity_target = None
+        if (self.state.actions == [Capability.HOTEL]
+                and getattr(self._proposal, "retained_view", "") == "hotel_activities"
+                and state.context == self._prior_context
+                and list(self._proposal.actions) == [Capability.HOTEL]
+                and not state.pending_actions
+                and not any(self.state.routing.get(key) for key in (
+                    "context_extraction_failed", "applied_fields", "rejected_updates",
+                    "context_advisory_transport", "resumed_actions"))):
+            prior_hotel = matched_hotel(state, self._proposal.selected_candidate)
+            prior_report = web_hotel_report(state)
+            if prior_hotel and prior_report and not has_retained_activities(prior_hotel, prior_report, state.evidence):
+                activity_target = prior_hotel
+        retained = None if activity_target else retained_response(self._proposal, state, self._prior_context,
                                      self.state.routing, footnotes, message=self.state.message)
         if retained is not None:
             reply, reused = retained
@@ -628,14 +646,18 @@ class ConversationFlow(Flow[TurnState]):
                     (Capability.HOTEL, "hotel_compare"), (Capability.ITINERARY, "budget_estimate"),
                     (Capability.ITINERARY, "activities_only")}:
                 scope = ""
-            names = retained_hotel_names(state) if scope == "hotel_compare" else []
+            if activity_target and action == Capability.HOTEL:
+                scope = "hotel_activities"
+            names = ([activity_target.name] if scope == "hotel_activities" else
+                     retained_hotel_names(state) if scope == "hotel_compare" else [])
             if scope:
                 self.state.routing["research_scope"] = scope
             if scope == "hotel_compare" and not names:
                 sections.append("I don't have a compatible retained hotel shortlist. Which properties would you like me to compare?")
                 incomplete = True
                 continue
-            previous = [] if advisory else supporting_findings(state, action, research_scope=scope)
+            previous = ([] if advisory or scope == "hotel_activities" else
+                        supporting_findings(state, action, research_scope=scope))
             if action == Capability.ITINERARY and prior_days and not advisory:
                 previous += [Finding(title=f"Previous plan (reference only): day {day.day}",
                     detail=_brief(day.title + ": " + "; ".join(day.activities)
@@ -645,7 +667,8 @@ class ConversationFlow(Flow[TurnState]):
                 offer = self._accepted_offer
                 task_input = SpecialistInput(
                     context=state.context, message=(
-                        offer.request if offer else
+                        f"Research on-site recreational activities at {activity_target.name}, {activity_target.location}, for the confirmed party."
+                        if scope == "hotel_activities" else offer.request if offer else
                         f"What activities can we do around {state.context.destination}? Use confirmed family preferences."
                         if self._reference_outcome == "activity_destination" else self.state.message),
                     pending_request=next((p.request for p in self.state.resumed if p.action == action), None),
@@ -673,7 +696,7 @@ class ConversationFlow(Flow[TurnState]):
                               if self.state.routing.get("context_handled_inline") else LiveToolPolicy())
                 if offer or any(p.context_repair for p in self.state.resumed):
                     policy = LiveToolPolicy()
-                if provisional or (scope and not set(required_research(
+                if scope == "hotel_activities" or provisional or (scope and not set(required_research(
                         action, task_input.pending_request or task_input.message)) & {"flights", "places", "route"}):
                     # No discretionary paid lookup for a rough estimate or comparison.
                     # A specifically requested live lookup keeps its existing authorization/contract.
@@ -732,6 +755,28 @@ class ConversationFlow(Flow[TurnState]):
                     prior_ids = {key for f in previous for key in f.evidence_ids}
                     report = validate_report(report, session, prior_ids, ctx=state.context)
                     validated_report = report
+                    if scope == "hotel_activities":
+                        metric["research_scope"] = scope
+                        metric["retained_report_preserved"] = True
+                        deterministic_cost_response = True
+                        researched_hotel = scoped_activity_hotel(report, activity_target.name, session)
+                        if researched_hotel is None or not activity_amenities(researched_hotel):
+                            metric["activity_details_missing"] = True
+                            sections.append(f"I couldn't verify specific activities at {activity_target.name}. "
+                                            "The earlier resort shortlist is unchanged; check directly with the property.")
+                            incomplete = True
+                            continue
+                        # Preserve the original shortlist, pricing, and amenity
+                        # facts; the scoped response has freshly grounded activities only.
+                        text = hotel_activities_reply(researched_hotel, footnotes, researched=True)
+                        if report.limitations:
+                            text += "\n\n" + " ".join(report.limitations)
+                        sections.append(text)
+                        self._hotel_candidate = activity_target.name
+                        self._successful_subject = "hotel"
+                        # Current-turn source IDs must be retained only if
+                        # attached to durable facts; citations are already in footnotes.
+                        continue
                     report = scoped_research_report(report, scope, names)
                     single_value = (not transient and scope == "hotel_compare" and (BEST_VALUE.fullmatch(self.state.message)
                         or (self.state.decision.candidate_limit == 1 and re.search(r"\b(?:best value|value for money|cheapest)\b", self.state.message, re.I))))

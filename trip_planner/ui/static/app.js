@@ -1,10 +1,10 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const token = document.querySelector('meta[name="trip-session"]').content;
+let token = document.querySelector('meta[name="trip-session"]').content;
 const chat = $("conversation");
 const welcome = $("welcome");
 const initialWelcome = welcome.cloneNode(true);
-let busy = false, timer = null;
+let busy = false, timer = null, hostedSessionActive = null;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -21,8 +21,34 @@ async function api(path, payload) {
     ...(payload === undefined ? {} : {body: JSON.stringify(payload)})
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The local planner could not complete the request.");
+  if (!res.ok) {
+    const error = new Error(typeof data.detail === "string" ? data.detail : "The local planner could not complete the request.");
+    error.code = typeof data.code === "string" ? data.code : "";
+    throw error;
+  }
   return data;
+}
+// Recover only a rejected preflight. GET the existing authenticated root to
+// renew the cookie/token if needed, but never replay a chat or other POST.
+function sessionRecoveryNeeded(error) {
+  return ["session_refresh_required","session_expired"].includes(error?.code);
+}
+async function refreshHostedSession() {
+  const res = await fetch("/", {method:"GET", cache:"no-store", credentials:"same-origin"});
+  if (!res.ok) throw new Error("Session refresh failed.");
+  const page = new DOMParser().parseFromString(await res.text(), "text/html");
+  const renewed = page.querySelector('meta[name="trip-session"]')?.content;
+  if (!renewed || !/^[a-f0-9]{64}$/.test(renewed)) throw new Error("Session refresh failed.");
+  token = renewed;
+  const state = await api("/api/state");
+  if (typeof state.session_active !== "boolean") throw new Error("Session refresh failed.");
+  // Do not copy old displayed chat or consent across an expired/replaced
+  // session. The new authenticated state is authoritative.
+  chat.replaceChildren(initialWelcome.cloneNode(true));
+  showState(state);
+  $("diagnostics").replaceChildren(el("p","Send a message to see routing and tool usage.","subtle"));
+  if ($("evaluation-consent")) $("evaluation-consent").checked=false;
+  return state.session_active;
 }
 // Render only a small Markdown subset using text nodes; no provider HTML,
 // scripts, remote images or unsafe protocols are ever interpreted.
@@ -381,6 +407,7 @@ function row(dl,label,value) {
   const item=el("div"); item.append(el("dt",label),el("dd",Array.isArray(value)?value.join(", "):value)); dl.append(item);
 }
 function showState(data) {
+  if (typeof data.session_active === "boolean") hostedSessionActive = data.session_active;
   const c=data.context || {}, g=c.travellers || {}, prefs=c.preferences || {}, constraints=c.constraints || {};
   const dl=$("context"); dl.replaceChildren();
   const place=(city,country)=> city ? (country && !city.toLowerCase().includes(country.toLowerCase()) ? city+", "+country : city) : country;
@@ -467,6 +494,7 @@ async function send(message) {
   if (busy||!message) return;
   const consent = $("evaluation-consent");
   const payload = consent ? {message, record_evaluation: consent.checked} : {message};
+  if (hostedSessionActive !== null) payload.expected_session_active = hostedSessionActive;
   $("message").value="";
   appendMessage("user",message); setBusy(true);
   try {
@@ -476,6 +504,20 @@ async function send(message) {
     appendEvaluation(bubble, result.evaluation);
     showState(result); showDiagnostics(result);
   } catch (error) {
+    if (sessionRecoveryNeeded(error)) {
+      // Restore the draft in memory; do not persist it, infer trip context,
+      // or silently resend it after refresh.
+      $("message").value = message;
+      try {
+        const active = await refreshHostedSession();
+        appendMessage("assistant", active
+          ? "Your session has been refreshed. Your saved trip details are active; review them and send your message again."
+          : "Your previous trip expired. Your message is still in the input box; please set up the trip again before continuing.");
+      } catch (_) {
+        appendMessage("assistant","Session refresh failed. Copy your pending message before reloading the planner.").classList.add("error-message");
+      }
+      return;
+    }
     appendMessage("assistant",error.message).classList.add("error-message");
     // A failed request may have consumed provider budget; refresh counters,
     // but never automatically retry the message or a paid lookup.
@@ -491,9 +533,21 @@ $("reset").addEventListener("click",async()=>{
   setBusy(true);
   try { const data=await api("/api/reset",{});chat.replaceChildren(initialWelcome.cloneNode(true));showState(data);
     $("diagnostics").replaceChildren(el("p","Send a message to see routing and tool usage.","subtle")); $("message").value=""; if ($("evaluation-consent")) $("evaluation-consent").checked=false; }
-  catch(error){appendMessage("assistant",error.message).classList.add("error-message");}
+  catch(error){
+    if (sessionRecoveryNeeded(error)) {
+      try { await refreshHostedSession(); appendMessage("assistant","Session refreshed. Review your trip details, then choose New trip again if needed."); }
+      catch (_) { appendMessage("assistant","Session refresh failed. Reload the planner.").classList.add("error-message"); }
+    } else appendMessage("assistant",error.message).classList.add("error-message");
+  }
   finally{setBusy(false);}
 });
 api("/api/state").then(data=>{showState(data); if(data.context?.origin||data.context?.destination) {
   const sub=$("welcome")?.querySelector("p");if(sub)sub.textContent="Your existing trip details are still active. Continue the conversation, or start a new trip. Previous messages are not restored when the page reloads.";
-}}).catch(error=>appendMessage("assistant",error.message).classList.add("error-message"));
+}}).catch(async error=>{
+  if (sessionRecoveryNeeded(error)) {
+    try {
+      const active=await refreshHostedSession();
+      appendMessage("assistant",active?"Session refreshed. Your saved trip details are active.":"Your previous session is unavailable. Start a new trip.");
+    } catch (_) { appendMessage("assistant","Session refresh failed. Reload the planner.").classList.add("error-message"); }
+  } else appendMessage("assistant",error.message).classList.add("error-message");
+});

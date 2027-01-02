@@ -92,6 +92,7 @@ class HostedConfig:
 
 class HostedChatRequest(ChatRequest):
     record_evaluation: StrictBool = False
+    expected_session_active: StrictBool = False
 
 
 class FeedbackRequest(BaseModel):
@@ -148,14 +149,20 @@ def create_hosted_app(config=None, chat_factory=build_chat):
         if request.url.path.startswith("/api/"):
             supplied = request.headers.get("x-trip-session", "")
             if not supplied.isascii() or not hmac.compare_digest(supplied, csrf):
-                return JSONResponse({"detail": "Reload the planner page."}, status_code=403)
+                return JSONResponse({"detail": "Your planner session needs refreshing.",
+                                     "code": "session_refresh_required"}, status_code=403,
+                                    headers={"Cache-Control": "no-store"})
         request.state.session = cfg.bind("session", username, cookie)
         request.state.csrf = csrf
         request.state.evaluation_allowed = cfg.evaluation is not None and username in cfg.evaluation_testers
         request.state.evaluation_tester = cfg.bind("evaluation-tester", username, "")
         request.state.evaluation_session = cfg.bind("evaluation-session", username, cookie)
         response = await call_next(request)
-        if fresh and request.url.path == "/" and response.status_code == 200:
+        # Match the rolling 24-hour Redis state lifetime after a successful
+        # saved turn. Never extend it merely by reading the page or on failure.
+        if response.status_code == 200 and (
+                (fresh and request.url.path == "/")
+                or request.url.path == "/api/chat" and request.method == "POST"):
             response.set_cookie(COOKIE, cookie, max_age=TTL, secure=True, httponly=True,
                                 samesite="strict", path="/")
         response.headers.update({
@@ -179,7 +186,7 @@ def create_hosted_app(config=None, chat_factory=build_chat):
             # Old sessions have no provenance flag. Start a new trip to enable generated-content capture.
             if not isinstance(metadata, dict) or not metadata.get("trip_id"):
                 metadata = {"trip_id": token_hex(16), "uncertain": state is not None}
-            return chat, metadata
+            return chat, metadata, state is not None
         return chat
 
     @app.get("/", response_class=HTMLResponse)
@@ -216,7 +223,8 @@ def create_hosted_app(config=None, chat_factory=build_chat):
     @app.get("/api/state")
     def state(request: Request):
         try:
-            return conversation_snapshot(load_chat(request.state.session), MODELS)
+            chat, _, present = load_chat(request.state.session, include_metadata=True)
+            return {**conversation_snapshot(chat, MODELS), "session_active": present}
         except Exception:
             raise HTTPException(503, "Session unavailable. Try again or start a new trip.") from None
 
@@ -259,8 +267,13 @@ def create_hosted_app(config=None, chat_factory=build_chat):
             lease = store.acquire(session)
             if payload is None:
                 store.reset(session, lease)
-                return conversation_snapshot(chat_factory(), MODELS)
-            chat, metadata = load_chat(session, include_metadata=True)
+                return {**conversation_snapshot(chat_factory(), MODELS), "session_active": False}
+            chat, metadata, present = load_chat(session, include_metadata=True)
+            # A stale page must not turn a revision into a new trip. Check
+            # before reserving the daily limit or running any model/provider.
+            if payload.expected_session_active and not present:
+                return JSONResponse({"detail": "Your previous trip session has expired.",
+                                     "code": "session_expired"}, status_code=409)
             if not store.reserve_turn():
                 raise HTTPException(429, "The beta's shared daily turn limit has been reached.")
             # Track provenance even while evaluation consent is unchecked; never archive unchecked turns.
@@ -272,7 +285,7 @@ def create_hosted_app(config=None, chat_factory=build_chat):
             try:
                 result = chat.ask(payload.message)
                 response = {**conversation_snapshot(chat, MODELS),
-                            "reply": result.reply, "sources": getattr(result, "sources", []),
+                            "session_active": True, "reply": result.reply, "sources": getattr(result, "sources", []),
                             "actions": [a.value for a in result.actions],
                             "routing": safe_routing(result.routing),
                             "metrics": [safe_metric(m) for m in result.metrics]}
