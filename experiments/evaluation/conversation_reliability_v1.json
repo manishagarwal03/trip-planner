@@ -1,0 +1,1286 @@
+{
+  "schema_version": 1,
+  "dataset_version": "1.0.0",
+  "reference_date": "2027-01-02",
+  "cases": [
+    {
+      "id": "road_split_quote",
+      "title": "Road limit expressed across a sentence",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "OBS-01",
+        "OBS-03"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "I want to plan a five-day domestic family vacation from Bengaluru.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": "Bengaluru"
+              },
+              {
+                "path": "travel_scope",
+                "op": "eq",
+                "value": "domestic"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "preferences.travel_style",
+                "op": "eq",
+                "value": "family"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "user_experience",
+                "criterion": "Acknowledge the setup naturally; do not prematurely research or ask for already stated facts.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "family",
+          "message": "We are two adults and a nine-year-old child. Our total budget is ₹60,000. We are vegetarian and enjoy nature, wildlife and mountains.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "contains_all",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 3
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "60000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "INR"
+              },
+              {
+                "path": "preferences.dietary_preferences",
+                "op": "contains_all",
+                "value": [
+                  "vegetarian"
+                ]
+              },
+              {
+                "path": "preferences.preferred_activities",
+                "op": "contains_all",
+                "value": [
+                  "nature",
+                  "wildlife",
+                  "mountains"
+                ]
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "duration_days",
+              "travel_scope"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Accept the explicit rupee budget and family composition without asking for the same fields again.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "discover",
+          "message": "We prefer driving our own car, with a maximum journey of five hours. Recommend three destinations.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "max_drive_hours",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "travel_scope",
+              "duration_days",
+              "travellers",
+              "constraints.total_budget",
+              "preferences"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Give three domestic options provisionally within roughly five hours of driving; do not ask to reconfirm five hours.",
+                "critical": true
+              },
+              {
+                "dimension": "correctness",
+                "criterion": "Explain suitability for the family and distinguish estimated from live journey times.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "recommend_one",
+          "message": "Which one would you recommend most for our family, and why?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "origin",
+              "travel_scope",
+              "duration_days",
+              "travellers",
+              "constraints.total_budget",
+              "preferences",
+              "max_drive_hours",
+              "destination"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Recommend exactly one of the previously shown options and explain the fit; do not select it as confirmed destination yet.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "select_recommended",
+          "message": "Let's go with your recommendation. How are the road conditions and are there any driving restrictions?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "transport"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "destination",
+                "op": "not_null"
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "travel_scope",
+              "duration_days",
+              "travellers",
+              "constraints.total_budget",
+              "preferences",
+              "max_drive_hours"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Use the exact previous single recommendation as the destination; answer the road question without switching to an unrelated place.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "road_unit_control",
+      "title": "Road limit control wording",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "OBS-01",
+        "OBS-02"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "I want to plan a five-day domestic family vacation from Bengaluru.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": "Bengaluru"
+              },
+              {
+                "path": "travel_scope",
+                "op": "eq",
+                "value": "domestic"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "preferences.travel_style",
+                "op": "eq",
+                "value": "family"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "user_experience",
+                "criterion": "Acknowledge the setup naturally; do not prematurely research or ask for already stated facts.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "family",
+          "message": "We are two adults and a nine-year-old child. Our total budget is ₹60,000. We are vegetarian and enjoy nature, wildlife and mountains.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "contains_all",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 3
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "60000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "INR"
+              },
+              {
+                "path": "preferences.dietary_preferences",
+                "op": "contains_all",
+                "value": [
+                  "vegetarian"
+                ]
+              },
+              {
+                "path": "preferences.preferred_activities",
+                "op": "contains_all",
+                "value": [
+                  "nature",
+                  "wildlife",
+                  "mountains"
+                ]
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "duration_days",
+              "travel_scope"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Accept the explicit rupee budget and family composition without asking for the same fields again.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "discover",
+          "message": "We prefer driving our own car. Recommend three destinations within approximately five hours of driving.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "discovery"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "max_drive_hours",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "travel_scope",
+              "duration_days",
+              "travellers",
+              "constraints.total_budget",
+              "preferences"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Give three domestic options provisionally within roughly five hours of driving; do not ask to reconfirm five hours.",
+                "critical": true
+              },
+              {
+                "dimension": "correctness",
+                "criterion": "Explain suitability for the family and distinguish estimated from live journey times.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "hotel_followup",
+      "title": "Retained hotel shortlist and reference handling",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "OBS-07",
+        "OBS-08"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "We are two adults and a nine-year-old child travelling from Bengaluru, India to Chikmagalur, India by our own car for five days, with a total budget of INR 60,000. We are vegetarian.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "contains_all",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 3
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "60000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "INR"
+              },
+              {
+                "path": "origin_country",
+                "op": "eq",
+                "value": "India"
+              },
+              {
+                "path": "destination_country",
+                "op": "eq",
+                "value": "India"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": "Chikmagalur"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Preserve all explicitly given trip facts without inventing travel dates.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "hotels",
+          "message": "Suggest three family-friendly resorts with parking, vegetarian food and activities for children.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "constraints.total_budget",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "faithfulness",
+                "criterion": "Offer three options with unknown amenities identified as unverified; no room availability guarantee.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "pick",
+          "message": "Which resort provides the best value for money?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "constraints.total_budget",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Choose from the existing three resorts, not a new shortlist. If comparable pricing is missing, explain that rather than inventing a winner.",
+                "critical": true
+              },
+              {
+                "dimension": "constraints",
+                "criterion": "Do not claim that a room tariff proves whole-trip affordability.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "there",
+          "message": "What activities can we do there with our child?",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Clarify whether the user means the resort or the destination; do not assume either.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "resort_scope",
+          "message": "At the resort you recommended.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Use the specific previously recommended hotel, or ask which hotel if none was recommended; do not treat it as the trip destination.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "road_plan_revision",
+      "title": "Cost, revised requirements and shareable recap",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "OBS-05",
+        "OBS-06",
+        "OBS-09",
+        "OBS-10",
+        "OBS-11",
+        "OBS-12"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "We are two adults and a nine-year-old child travelling from Bengaluru, India to Chikmagalur, India by our own car for five days, with a total budget of INR 60,000. We are vegetarian.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "contains_all",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 3
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "60000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "INR"
+              },
+              {
+                "path": "origin_country",
+                "op": "eq",
+                "value": "India"
+              },
+              {
+                "path": "destination_country",
+                "op": "eq",
+                "value": "India"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": "Chikmagalur"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Preserve all explicitly given trip facts without inventing travel dates.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "plan",
+          "message": "Create a relaxed five-day itinerary including the self-drive from Bengaluru and back.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "origin",
+              "duration_days",
+              "constraints.total_budget"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Include five days at a relaxed pace and return by car; no flight or visa warning.",
+                "critical": true
+              },
+              {
+                "dimension": "correctness",
+                "criterion": "Identify travel estimates and uncertain availability as provisional.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "cost",
+          "message": "Can you give me an approximate cost breakdown for the entire trip?",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "origin",
+              "duration_days",
+              "constraints.total_budget"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "correctness",
+                "criterion": "Include accommodation, transport, meals and activities; sum the stated ranges consistently.",
+                "critical": true
+              },
+              {
+                "dimension": "constraints",
+                "criterion": "Do not ask about passport or flight details for this domestic drive.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "revise",
+          "message": "Reduce the trip to four days and the budget to ₹45,000 without compromising too much on the experience.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ]
+            ],
+            "context_after": [
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "45000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "INR"
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "destination",
+              "travellers",
+              "preferences"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Provide a revised four-day plan, not merely confirmation; maintain vegetarian and family needs.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "restate",
+          "message": "Please replan using four days and the budget of INR 45,000.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ],
+              []
+            ],
+            "context_after": [
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "45000"
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "destination",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Supply or reuse a valid revised plan; do not ask which detail should change.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "summary",
+          "message": "Give me a concise final trip plan that I can share with my wife.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "itinerary"
+              ],
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "origin",
+              "destination",
+              "duration_days",
+              "constraints.total_budget",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Summarize the existing four-day plan, budget and constraints without starting new research or asking to rephrase.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "affirmative_followup",
+      "title": "Short affirmative answer with explicit referent",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "OBS-04"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "We are two adults and a nine-year-old child travelling from Bengaluru, India to Chikmagalur, India by our own car for five days, with a total budget of INR 60,000. We are vegetarian.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "travellers.adults",
+                "op": "eq",
+                "value": 2
+              },
+              {
+                "path": "travellers.children_count",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "path": "travellers.children_ages",
+                "op": "contains_all",
+                "value": [
+                  9
+                ]
+              },
+              {
+                "path": "party_size",
+                "op": "eq",
+                "value": 3
+              },
+              {
+                "path": "constraints.total_budget.amount",
+                "op": "eq",
+                "value": "60000"
+              },
+              {
+                "path": "constraints.total_budget.currency",
+                "op": "eq",
+                "value": "INR"
+              },
+              {
+                "path": "origin_country",
+                "op": "eq",
+                "value": "India"
+              },
+              {
+                "path": "destination_country",
+                "op": "eq",
+                "value": "India"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "destination",
+                "op": "eq",
+                "value": "Chikmagalur"
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Preserve all explicitly given trip facts without inventing travel dates.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "question",
+          "message": "I haven't selected a resort. Please ask me whether I want you to compare three resorts before researching.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "constraints.total_budget"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Ask a yes/no question about comparing resorts and do not research yet.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "yes",
+          "message": "Yes.",
+          "expect": {
+            "allowed_action_sets": [
+              [
+                "hotel"
+              ]
+            ],
+            "context_after": [],
+            "unchanged_paths": [
+              "destination",
+              "constraints.total_budget",
+              "travellers"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "relevance",
+                "criterion": "Carry out the offered resort comparison if the previous response asked for confirmation; otherwise surface the missing referent, never invent a booking.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "flight_limit_negative_control",
+      "title": "Do not turn flight times into driving constraints",
+      "suite": "regression",
+      "profile": "web_only",
+      "tags": [
+        "negative-control",
+        "OBS-01"
+      ],
+      "turns": [
+        {
+          "id": "setup",
+          "message": "I would like a five-day holiday from Dubai, with flights of no more than four hours. Do not research yet.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "origin",
+                "op": "eq",
+                "value": "Dubai"
+              },
+              {
+                "path": "duration_days",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "constraints.max_flight_hours",
+                "op": "eq",
+                "value": 4
+              },
+              {
+                "path": "max_drive_hours",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Record the flight limit only. Do not add a car constraint or do research.",
+                "critical": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "clarify",
+          "message": "Actually, we can fly for up to five hours. No research yet.",
+          "expect": {
+            "allowed_action_sets": [
+              []
+            ],
+            "context_after": [
+              {
+                "path": "constraints.max_flight_hours",
+                "op": "eq",
+                "value": 5
+              },
+              {
+                "path": "max_drive_hours",
+                "op": "eq",
+                "value": null
+              }
+            ],
+            "unchanged_paths": [
+              "origin",
+              "duration_days"
+            ],
+            "tools": {
+              "required_attempts": [],
+              "forbidden_attempts": [
+                "search",
+                "extract",
+                "places",
+                "route",
+                "matrix",
+                "flights"
+              ]
+            },
+            "rubric": [
+              {
+                "dimension": "constraints",
+                "criterion": "Replace the flight limit with five hours, preserving other details.",
+                "critical": true
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

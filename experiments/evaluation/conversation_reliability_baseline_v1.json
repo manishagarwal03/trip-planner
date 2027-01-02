@@ -1,0 +1,57 @@
+{
+  "mode": "offline_contract_probes",
+  "provider_calls": 0,
+  "results": [
+    {
+      "id": "drive_explicit_control",
+      "status": "pass"
+    },
+    {
+      "id": "drive_full_clause_control",
+      "status": "pass"
+    },
+    {
+      "id": "drive_split_quote",
+      "status": "fail"
+    },
+    {
+      "id": "drive_pending_digits",
+      "status": "fail"
+    },
+    {
+      "id": "drive_pending_words",
+      "status": "fail"
+    },
+    {
+      "id": "drive_unbound_time_rejected",
+      "status": "pass"
+    },
+    {
+      "id": "drive_wrong_number_rejected",
+      "status": "pass"
+    },
+    {
+      "id": "drive_flight_time_rejected",
+      "status": "pass"
+    },
+    {
+      "id": "rupee_budget_control",
+      "status": "pass"
+    },
+    {
+      "id": "recommendation_reference_control",
+      "status": "pass"
+    },
+    {
+      "id": "retained_summary_preflight_control",
+      "status": "pass"
+    },
+    {
+      "id": "restated_replan_control",
+      "status": "pass"
+    }
+  ],
+  "passed": 9,
+  "failed": 3,
+  "errors": 0
+}
