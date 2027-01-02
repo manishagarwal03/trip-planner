@@ -227,7 +227,16 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
     titles = {"transport": "Getting around", "hotel": "Where to stay",
               "visa": "Visa and entry", "itinerary": "Suggested itinerary"}
     lines = [f"**{'Flights' if action == Capability.TRANSPORT and flight_only else titles[action.value]}**"]
+    if isinstance(report, ItineraryReport):
+        # Show the material mismatch adjacent to the plan/cost section rather
+        # than bury it in the trailing general limitations.
+        from trip_planner.services.budget import _ACCOMMODATION_NOTE
+        lines.extend(x for x in report.limitations if x.startswith(_ACCOMMODATION_NOTE))
     if isinstance(report, HotelResearchReport) and report.hotels:
+        from trip_planner.services.budget import HOTEL_BUDGET_NOTES
+        for note in report.limitations:
+            if note.startswith(HOTEL_BUDGET_NOTES):
+                lines.append(note)
         for h in report.hotels:
             footnotes.associate_place("hotels", h.name, h.location, h.evidence_ids + h.price_evidence_ids,
                                      single=len(report.hotels) == 1)
@@ -279,7 +288,9 @@ def compact_report(action, report, footnotes, *, flight_only=False, context=None
         if not findings:
             lines.append("I couldn’t confirm enough information to give you a reliable answer.")
     if report.limitations:
-        lines.append(_limits(report.limitations))
+        remaining = [x for x in report.limitations if x not in lines]
+        if remaining:
+            lines.append(_limits(remaining))
     return "\n\n".join(lines)
 
 
@@ -380,6 +391,8 @@ def shareable_itinerary(report, ctx, footnotes):
         total = cost_rows[-1]
         lines.append(f"**{total.title}:** {total.detail}" + footnotes.cite(
             [eid for item in report.cost_items for eid in item.evidence_ids]))
+    from trip_planner.services.budget import _ACCOMMODATION_NOTE
+    lines.extend(x for x in normalized.limitations if x.startswith(_ACCOMMODATION_NOTE))
     lines.append("**Suggested itinerary**")
     if ctx.duration_days and {d.day for d in report.days} != set(range(1, ctx.duration_days + 1)):
         lines.append("The saved itinerary is incomplete; only the recorded days are shown.")
@@ -395,7 +408,7 @@ def shareable_itinerary(report, ctx, footnotes):
     for f in normalized.findings:
         if f.title not in cost_titles:
             lines.append(f"**{f.title}** — {f.detail}" + footnotes.cite(f.evidence_ids))
-    lines.extend(normalized.limitations)
+    lines.extend(x for x in normalized.limitations if not x.startswith(_ACCOMMODATION_NOTE))
     lines.append("**Bottom line:** This is your saved plan, not a fresh check of current information or a booking confirmation. Confirm opening hours, route conditions, availability and costs before committing.")
     return "\n\n".join(lines)
 
@@ -438,6 +451,8 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
         from trip_planner.services.contextual_followup import (
             BEST_VALUE, web_hotel_report, matched_hotel, value_reply, selected_hotel_reply,
             hotel_activities_reply, hotel_eligible)
+        from trip_planner.services.budget import retained_cost_items
+        cost_items = retained_cost_items(state)
         report = web_hotel_report(state)
         if report is None:
             return ("I don't have compatible retained resort information.", False)
@@ -447,24 +462,26 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
             if DATE_REFERENCE in report.limitations:
                 return ("The previous rates are not applicable to your new dates. Comparable quotes are needed.", False)
             text, _ = value_reply(report.hotels, state.context, footnotes,
-                valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}})
+                valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}},
+                cost_items=cost_items)
             return text, True
         hotel = matched_hotel(state, getattr(proposal, "selected_candidate", ""))
         if hotel is None:
             return ("Which of the retained resorts do you mean?", False)
         if view == "hotel_activities":
             return hotel_activities_reply(hotel, footnotes), True
-        if not hotel_eligible(hotel, state.context):
+        if not hotel_eligible(hotel, state.context, cost_items):
             return ("That retained option conflicts with a known trip requirement or the budget. I cannot recommend it without new comparable information.", False)
-        return selected_hotel_reply(hotel, state.context, footnotes), True
+        return selected_hotel_reply(hotel, state.context, footnotes, cost_items), True
     if view == "budget_recap" and action == Capability.ITINERARY:
-        from trip_planner.services.budget import assess_costs, normalize_itinerary_costs
+        from trip_planner.services.budget import assess_costs, normalize_itinerary_costs, reconcile_itinerary_accommodation
         from trip_planner.services.conversation import DATE_REFERENCE
         from trip_planner.services.contextual_followup import retained_budget_complete
         report = state.reports.get("itinerary")
         assessment = assess_costs(getattr(report, "cost_items", []), state.context.constraints.total_budget)
         if not isinstance(report, ItineraryReport) or not assessment or not retained_budget_complete(state):
             return ("I don't have a complete compatible cost estimate to reuse.", False)
+        report = reconcile_itinerary_accommodation(report, state.context, state.reports.get("hotel"))
         display = normalize_itinerary_costs(report, state.context, budget_only=True).model_copy(update={"days": []})
         return compact_report(action, display, footnotes, context=state.context, message=message).replace(
             "**Suggested itinerary**", "**Estimated trip cost**", 1), True
@@ -480,7 +497,15 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
                 if explicit_final_recap(message) and not getattr(report, "days", []):
                     return ("I don't have a day-by-day trip plan to summarize yet. Ask me to prepare the itinerary first.", False)
                 if explicit_final_recap(message) and isinstance(report, ItineraryReport):
+                    from trip_planner.services.budget import reconcile_itinerary_accommodation
+                    report = reconcile_itinerary_accommodation(report, state.context, state.reports.get("hotel"))
                     return shareable_itinerary(report, state.context, footnotes), True
+            if action == Capability.ITINERARY:
+                from trip_planner.services.budget import reconcile_itinerary_accommodation
+                report = reconcile_itinerary_accommodation(report, state.context, state.reports.get("hotel"))
+            if action == Capability.HOTEL:
+                from trip_planner.services.budget import guard_hotel_shortlist, retained_cost_items
+                report, _ = guard_hotel_shortlist(report, state.context, retained_cost_items(state))
             return ("Here is the earlier research, not a fresh lookup.\n\n"
                     + compact_report(action, report, footnotes, context=state.context, message=message), True)
     return ("I don't have compatible retained research for that request. Would you like a fresh lookup?", False)

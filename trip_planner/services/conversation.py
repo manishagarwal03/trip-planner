@@ -667,16 +667,21 @@ def scoped_research_report(report, scope, names=()):
 
 
 def supporting_findings(state: ConversationState, action: Capability, *, research_scope="") -> list[Finding]:
-    # Only itinerary needs results of other specialists. New research questions
-    # get the current trip context, not every previous task's entire output.
+    # Budget-aware hotel searches may use the compatible retained itinerary
+    # allowance, without importing unrelated specialist reports.
+    if action == Capability.HOTEL:
+        from trip_planner.services.budget import hotel_search_budget_finding, retained_cost_items
+        allowance = hotel_search_budget_finding(state.context, retained_cost_items(state))
+    else:
+        allowance = None
     if research_scope == "hotel_compare" and action == Capability.HOTEL:
         hotel = state.reports.get("hotel")
         if not isinstance(hotel, HotelResearchReport):
             return []
         return [Finding(title=f.title, detail=(DATE_REFERENCE + " " if DATE_REFERENCE in hotel.limitations else "") + f.detail[:650],
-                        evidence_ids=f.evidence_ids[:4]) for f in report_findings(hotel)[:6]]
+                        evidence_ids=f.evidence_ids[:4]) for f in report_findings(hotel)[:6]] + ([allowance] if allowance else [])
     if action != Capability.ITINERARY:
-        return []
+        return [allowance] if allowance else []
     if research_scope == "activities_only":
         report = state.reports.get("itinerary")
         if not isinstance(report, ItineraryReport):

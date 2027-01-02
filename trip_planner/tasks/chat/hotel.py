@@ -30,7 +30,22 @@ budget. Do not calculate a family total without explicit applicable rates. Findi
 but must not invent totals or a confirmed ranking.
 Answer the accommodation question only, focusing on the city specified in the latest message or base_city. For named properties, use focused web searches before asserting amenities. Suggest a few suitable areas or named
 properties when relevant, supported by retrieved sources. Match family size,
-preferences and budget when known. Never assert the entire trip fits from an accommodation rate alone; note non-room trip costs remain unknown. No booking inventory or real-time hotel
+preferences and budget when known. The total budget is for the entire party
+and entire trip, NOT a hotel budget. Before the first search, plan a realistic
+accommodation target for all nights after allowing for transport, meals,
+activities and contingency. Use a supplied illustrative accommodation
+allowance in previous_findings if present; otherwise make a provisional
+search target based on the actual trip, not a fixed percentage. Search for
+family-room rates in that target, including simpler lodges/homestays or nearby
+bases if compatible with the user's location. Use the second search to seek
+lower-priced options when the first search yields only expensive ones.
+Do not fill a requested count with luxury properties that appear to exhaust
+the entire budget. Return fewer options if necessary; if none can be supported,
+explain that affordability is unestablished. Do not replace a specifically
+requested property or retained comparison set; answer its question and explain
+the price conflict. Keep rationale focused on non-price fit; no affordability
+judgments or trip totals in rationale, findings or limitations. A per-person
+price, unclear unit or unverified occupancy cannot establish family cost. Never assert the entire trip fits from an accommodation rate alone; note non-room trip costs remain unknown. No booking inventory or real-time hotel
 pricing provider is connected; never claim availability or exact current fares.
 If exact dates matter, ask or provide provisional options.
 For named hotels populate hotels (at most three); use recommended_areas for area suggestions, findings for general questions. Do not repeat the same facts in findings. Unknown amenities remain null. Price requires a retrieved source and a clear price_basis; leave price null otherwise. Never imply live availability. Use maps_experience_places when available and useful for public hotel discovery, and maps_experience_route for a meaningful transfer comparison. Verify amenities using focused sources when material.

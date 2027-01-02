@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from trip_planner.models.conversation import Capability, RouterDecision
 from trip_planner.models.hotel import HotelResearchReport
 from trip_planner.models.plan import ItineraryReport
-from trip_planner.services.budget import assess_costs, comparable_room_rates, hotel_budget_findings, trip_nights
+from trip_planner.services.budget import assess_costs, comparable_room_rates, hotel_budget_findings, hotel_budget_status, BLOCKED_HOTEL_BUDGET, retained_cost_items
 from trip_planner.services.candidate_validation import normalize_text
 from trip_planner.services.conversation import DATE_REFERENCE, retained_hotel_names
 
@@ -114,22 +114,18 @@ def matched_hotel(state, name):
     return matches[0] if len(matches) == 1 else None
 
 
-def hotel_eligible(h, ctx):
+def hotel_eligible(h, ctx, cost_items=()):
     """Reject known conflicts; unknowns remain explicitly unconfirmed."""
     prefs = " ".join(ctx.accommodation_preferences + ctx.preferences.dietary_preferences + ctx.mobility_preferences).casefold()
     children = ctx.travellers and (ctx.travellers.children_count or 0) > 0
     family = children or (ctx.preferences.travel_style or "").casefold() == "family"
-    nights = trip_nights(ctx)
-    budget = ctx.constraints.total_budget
-    price = h.estimated_nightly_price
     return not (family and h.family_friendly is False
                 or re.search(r"\b(?:parking|car|driv\w*)\b", prefs) and h.parking_available is False
                 or "vegetarian" in prefs and h.vegetarian_breakfast is False
-                or budget and nights and price and price.currency == budget.currency
-                   and price.amount * nights >= budget.amount)
+                or hotel_budget_status(h, ctx, cost_items) in BLOCKED_HOTEL_BUDGET)
 
 
-def priced_choice(hotels, ctx, *, valid_ids):
+def priced_choice(hotels, ctx, *, valid_ids, cost_items=()):
     """Provisional cheapest suitable quoted rate; never assert true best value.
 
     Require every candidate's comparable currency and a grounded indicative
@@ -149,7 +145,7 @@ def priced_choice(hotels, ctx, *, valid_ids):
     budget = ctx.constraints.total_budget
     if len(currencies) != 1 or (budget and budget.currency not in currencies):
         return None
-    eligible = [h for h in hotels if hotel_eligible(h, ctx)]
+    eligible = [h for h in hotels if hotel_eligible(h, ctx, cost_items)]
     if not eligible:
         return None
     eligible.sort(key=lambda h: h.estimated_nightly_price.amount)
@@ -158,13 +154,16 @@ def priced_choice(hotels, ctx, *, valid_ids):
     return eligible[0]
 
 
-def value_reply(hotels, ctx, footnotes, *, valid_ids):
-    choice = priced_choice(hotels, ctx, valid_ids=valid_ids)
+def value_reply(hotels, ctx, footnotes, *, valid_ids, cost_items=()):
+    choice = priced_choice(hotels, ctx, valid_ids=valid_ids, cost_items=cost_items)
     if choice is None:
+        if hotels and all(hotel_budget_status(h, ctx, cost_items) in BLOCKED_HOTEL_BUDGET for h in hotels):
+            return ("I can't identify a budget-suitable stay from these quoted prices. "
+                    "Let's look for lower-priced family rooms or nearby lodges; no cheaper rate is confirmed.", None)
         return ("I can't identify one best-value stay from the available prices. "
                 "We need comparable family-room rates and inclusions for your dates. "
                 "The nightly rate alone doesn't tell us whether the whole trip fits your budget.", None)
-    finding = hotel_budget_findings([choice], ctx)[0]
+    finding = hotel_budget_findings([choice], ctx, cost_items)[0]
     footnotes.associate_place("hotels", choice.name, choice.location, choice.evidence_ids + finding.evidence_ids, single=True)
     return (f"**My provisional pick: {choice.name}.**\n\n"
             + finding.detail + footnotes.cite(choice.evidence_ids + finding.evidence_ids)
@@ -173,9 +172,9 @@ def value_reply(hotels, ctx, footnotes, *, valid_ids):
             "this is not a confirmed best-value ranking or availability check.", choice.name)
 
 
-def selected_hotel_reply(hotel, ctx, footnotes):
+def selected_hotel_reply(hotel, ctx, footnotes, cost_items=()):
     """One model-selected retained hotel, using typed facts rather than invented ranking."""
-    fact = hotel_budget_findings([hotel], ctx)[0]
+    fact = hotel_budget_findings([hotel], ctx, cost_items)[0]
     footnotes.associate_place("hotels", hotel.name, hotel.location, hotel.evidence_ids + fact.evidence_ids, single=True)
     amenities = (" Indicated amenities: " + "; ".join(hotel.amenities[:5]) + ".") if hotel.amenities else ""
     return (f"**My provisional pick: {hotel.name}.**\n\n"
@@ -297,7 +296,7 @@ def local_followup(state, message):
             return clarify("Do you mean an option from the resort shortlist or the earlier destination shortlist?", "reference_unclear")
     if report and DATE_REFERENCE not in report.limitations and BEST_VALUE.fullmatch(message):
         valid_ids = {e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}}
-        if priced_choice(report.hotels, state.context, valid_ids=valid_ids):
+        if priced_choice(report.hotels, state.context, valid_ids=valid_ids, cost_items=retained_cost_items(state)):
             return reuse("hotel_pick", Capability.HOTEL)
     itinerary = state.reports.get("itinerary")
     if isinstance(itinerary, ItineraryReport) and COST_RECAP.fullmatch(message) and retained_budget_complete(state):

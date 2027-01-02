@@ -26,6 +26,12 @@ illustrative ranges, calculate totals consistently, compare to confirmed budget
 only when comparable. Do not request passports or repeat visa research; do not
 claim live prices. Search only a material missing cost fact, within the existing
 one-search budget.
+If earlier hotel prices are supplied, do not silently replace them with a
+cheaper accommodation estimate while implying the same hotel is included.
+A generic accommodation target is an alternative-stay allocation, not a quote
+for a named property. Do not assume a resort mentioned in a prior activity
+question has been selected. Keep rate units, occupancy, meal inclusions and
+child charges explicit; do not double count included meals or activities.
 Use cost_items for all numerical budget estimates (also on revised day plans).
 Each item is a whole-party, whole-trip category total, never per person or per
 night: category (transport, accommodation, meals, activities, contingency,

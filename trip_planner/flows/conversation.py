@@ -33,6 +33,7 @@ from trip_planner.services.lookup_policy import validate_lookup, LookupClarifica
 from trip_planner.services.live_research import LiveToolPolicy
 from trip_planner.services.research_contract import guidance, required_research
 from trip_planner.services.budget import normalize_itinerary_costs, safe_hotel_comparison, cost_findings, assess_costs, hotel_budget_findings
+from trip_planner.services.budget import retained_cost_items, guard_hotel_shortlist, reconcile_itinerary_accommodation, strip_hotel_budget_annotations
 from trip_planner.services.geographic_resolution import researched_origin_country
 from trip_planner.services.contextual_followup import (
     BEST_VALUE, local_followup, accepted_offer, hotel_summaries, matched_hotel, priced_choice, value_reply, web_hotel_report, retained_budget_complete,
@@ -529,7 +530,8 @@ class ConversationFlow(Flow[TurnState]):
                                 from trip_planner.services.conversation import DATE_REFERENCE
                                 choice = None if DATE_REFERENCE in hotel_report.limitations else priced_choice(
                                     hotel_report.hotels, state.context,
-                                    valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}})
+                                    valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}},
+                                    cost_items=retained_cost_items(state))
                             else:
                                 choice = matched_hotel(state, self._proposal.selected_candidate)
                             self._hotel_candidate = choice.name if choice else None
@@ -564,6 +566,13 @@ class ConversationFlow(Flow[TurnState]):
                             labels, _ = report_anchors(retained_report)
                             self.state.reply = self._present_research(reply, footnotes, labels=labels,
                                 eligible=False, skip_reason="deterministic_retained")
+                            return
+                    if self.state.actions[0] == Capability.HOTEL and hasattr(retained_report, "hotels"):
+                        retained_report, conflict = guard_hotel_shortlist(retained_report, state.context, retained_cost_items(state))
+                        if conflict:
+                            labels, _ = report_anchors(retained_report)
+                            self.state.reply = self._present_research(reply, footnotes, labels=labels,
+                                eligible=False, skip_reason="deterministic_budget")
                             return
                     labels, protected = report_anchors(retained_report)
                     protected.append("Here is the earlier research, not a fresh lookup.")
@@ -736,7 +745,8 @@ class ConversationFlow(Flow[TurnState]):
                             else h for h in original]
                         text, self._hotel_candidate = value_reply(hotels, state.context, footnotes,
                             valid_ids={e.evidence_id for e in state.evidence if e.kind in {"search", "extract"}}
-                                      | {e.evidence_id for e in session.evidence.values() if e.kind in {"search", "extract"}})
+                                      | {e.evidence_id for e in session.evidence.values() if e.kind in {"search", "extract"}},
+                            cost_items=retained_cost_items(state))
                         report = report.model_copy(update={"findings": [Finding(title="Recommendation", detail=text)],
                             "limitations": []})
                         deterministic_cost_response = True
@@ -748,15 +758,27 @@ class ConversationFlow(Flow[TurnState]):
                         # Scope validation above is still mandatory. Rebuild the
                         # cost comparison using typed validated prices, not prose.
                         prior_hotels = state.reports["hotel"].hotels
-                        comparison = safe_hotel_comparison(validated_report, prior_hotels, state.context)
+                        comparison = safe_hotel_comparison(validated_report, prior_hotels, state.context, retained_cost_items(state))
                         report = report.model_copy(update={"findings": comparison.findings})
+                    if action == Capability.HOTEL and not scope and not transient and not advisory:
+                        report, budget_conflict = guard_hotel_shortlist(report, state.context, retained_cost_items(state))
+                        if budget_conflict:
+                            # Preserve named properties but never let synthesis
+                            # transform a known price conflict into a recommendation.
+                            deterministic_cost_response = True
+                            metric["hotel_budget_conflict"] = True
                     if action == Capability.ITINERARY and hasattr(report, "cost_items"):
                         report = normalize_itinerary_costs(report, state.context,
                                                            budget_only=scope == "budget_estimate")
+                        if not transient and not advisory and (scope == "budget_estimate" or report.cost_items):
+                            report = reconcile_itinerary_accommodation(report, state.context, state.reports.get("hotel"))
                         if scope == "budget_estimate" or getattr(report, "cost_items", None):
                             assessment = assess_costs(report.cost_items, state.context.constraints.total_budget)
                             metric["budget_assessment"] = assessment.status if assessment else "unknown"
                             metric["budget_estimate_complete"] = bool(assessment and assessment.complete)
+                            if any("Every retained one-room quote exceeds" in x or "None of the retained quotes establishes" in x
+                                   or "The named stay in this day plan" in x for x in report.limitations):
+                                deterministic_cost_response = True
                     if scope == "budget_estimate" or (scope == "hotel_compare" and state.context.constraints.total_budget):
                         deterministic_cost_response = True
                     if scope:
@@ -815,7 +837,9 @@ class ConversationFlow(Flow[TurnState]):
                                 and not getattr(report, "days", [])):
                             metric["retained_report_preserved"] = True
                         else:
-                            state.reports[action.value] = merge_retained_report(old, report)
+                            state.reports[action.value] = merge_retained_report(old,
+                                strip_hotel_budget_annotations(report) if action == Capability.HOTEL
+                                and hasattr(report, "hotels") else report)
                 if transient:
                     # Append all current provider sources (and web sources) directly
                     # after the complete grounded section. Never feed it to another Crew.
