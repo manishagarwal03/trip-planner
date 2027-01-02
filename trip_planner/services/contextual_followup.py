@@ -4,6 +4,7 @@ The Concierge handles general language. These exact observed follow-ups are
 safe local reuse/clarification paths, never authorization for a paid lookup.
 """
 import re
+from dataclasses import dataclass
 from trip_planner.models.conversation import Capability, RouterDecision
 from trip_planner.models.hotel import HotelResearchReport
 from trip_planner.models.plan import ItineraryReport
@@ -21,6 +22,65 @@ AMBIGUOUS_ACTIVITIES = re.compile(
 COST_RECAP = re.compile(
     r"\s*(?:(?:can|could) you )?(?:give|show|provide) (?:me |us )?(?:an? |the )?"
     r"(?:approximate |rough |estimated )?cost breakdown(?: for (?:the |our |this )?(?:whole |entire )?trip)?[?!. ]*", re.I)
+
+
+# An affirmative has no action of its own. Resolve only a single closed
+# offer actually displayed on the immediately preceding turn. General
+# conversation and new/compound requests stay with the Concierge.
+_AFFIRMATIVE = re.compile(r"\s*(?:yes(?:,? please)?|sure|go ahead|please do)[.! ]*\s*", re.I)
+_HOTEL_OFFER = re.compile(
+    r"(?:would you like me to|shall I|should I|do you want me to) compare "
+    r"(?:the )?(one|two|three|four|five|[1-5]) (?:family-friendly )?(?:resorts|hotels)"
+    r"(?: (?:for your family|for your trip|for you))?\?"
+    , re.I)
+
+
+@dataclass(frozen=True)
+class AcceptedOffer:
+    action: Capability
+    request: str
+    candidate_limit: int
+    research_scope: str = ""
+
+
+def accepted_offer(state, message):
+    """Bind a literal affirmative to a closed, displayed hotel offer.
+
+    No action inferred from a prior user message, generic acknowledgement or
+    multi-option question. Existing history is the one-turn binding: no new
+    durable offer store or provider schema. Never authorize a paid lookup.
+    """
+    if (not _AFFIRMATIVE.fullmatch(message) or state.pending_actions
+            or not state.context.destination or not state.history
+            or state.history[-1].role != "assistant"
+            or any(e.kind not in {"search", "extract"} for e in state.evidence)):
+        return None
+    previous = state.history[-1].text.strip()
+    # One question only, at the actual end of the answer. Do not take a
+    # quoted/example question or one of multiple questions as an offer.
+    if previous.count("?") != 1:
+        return None
+    tail = re.split(r"(?<=[.!])\s+|\n+", previous)[-1].strip()
+    match = _HOTEL_OFFER.fullmatch(tail)
+    if not match:
+        # Permit an explicitly named confirmed destination in the offer.
+        suffix = " in " + state.context.destination + "?"
+        if tail.casefold().endswith(suffix.casefold()):
+            match = _HOTEL_OFFER.fullmatch(tail[:-len(suffix)] + "?")
+    if not match:
+        return None
+    number = match[1].casefold()
+    count = int(number) if number.isdigit() else {"one":1,"two":2,"three":3,"four":4,"five":5}[number]
+    if count != 3:
+        return None  # only the reproduced three-option offer, within hotel report cap
+    report = web_hotel_report(state)
+    if (report or "compare the " in match[0].casefold()) and (
+            report is None or len(report.hotels) != count):
+        return None  # clarify with Concierge rather than replace an unclear shortlist
+    scope = "hotel_compare" if report else ""
+    qualifier = "family-friendly " if "family-friendly" in match[0].casefold() else ""
+    return AcceptedOffer(Capability.HOTEL,
+        f"Compare {count} {qualifier}hotels or resorts for the confirmed trip.", count, scope)
 
 
 def web_hotel_report(state):
@@ -163,7 +223,7 @@ def hotel_reference(state, message):
 
 def local_followup(state, message):
     """Return a narrow local decision and reference outcome, or defer to LLM."""
-    if (state.pending_actions or not state.context.destination
+    if (state.pending_actions
             or any(e.kind not in {"search", "extract"} for e in state.evidence)):
         return None, ""
     report = web_hotel_report(state)
@@ -172,6 +232,31 @@ def local_followup(state, message):
             intent_quote=message, retained_view=view, selected_candidate=candidate), view
     def clarify(question, outcome):
         return RouterDecision(execution_type="clarification", follow_up_question=question), outcome
+    from trip_planner.services.structured_output import explicit_final_recap
+    if explicit_final_recap(message):
+        itinerary = state.reports.get("itinerary")
+        if isinstance(itinerary, ItineraryReport) and itinerary.days and state.context.destination:
+            return reuse("recap", Capability.ITINERARY)
+        return RouterDecision(execution_type="direct_reply",
+            reply="I don't have a saved day-by-day plan to summarize yet. The itinerary needs to be prepared first."), "recap_unavailable"
+    if not state.context.destination:
+        return None, ""
+    # Respect a standalone explicit instruction to ask before researching.
+    # This consent boundary is narrower than general intent interpretation.
+    if re.fullmatch(r"\s*(?:I haven['’]t selected a resort[.!]\s+)?"
+                    r"please ask me whether I want you to compare three (?:resorts|hotels) before researching[.!? ]*",
+                    message, re.I):
+        return clarify("Would you like me to compare three resorts?", "comparison_offer")
+    offer = accepted_offer(state, message)
+    if offer:
+        return RouterDecision(execution_type="specialist", actions=[offer.action],
+            intent_quote=message, candidate_limit=offer.candidate_limit,
+            research_scope=offer.research_scope), "accepted_hotel_offer"
+    if _AFFIRMATIVE.fullmatch(message) and state.history and state.history[-1].role == "assistant":
+        last = state.history[-1].text.strip()
+        question = re.split(r"(?<=[.!])\s+|\n+", last)[-1]
+        if question.endswith("?") and re.search(r"\bor\b", question, re.I) and not re.search(r"\bor not\?$", question, re.I):
+            return clarify("Which of those options would you like me to help with?", "reference_unclear")
     if report and state.recent_research_subject == "hotel" and AMBIGUOUS_ACTIVITIES.fullmatch(message):
         hotel = matched_hotel(state, state.recent_hotel_candidate)
         place = hotel.name if hotel else "the resort"
@@ -179,6 +264,12 @@ def local_followup(state, message):
     if state.activity_reference_pending and report:
         text = normalize_text(message).strip(" .!?")
         hotel = hotel_reference(state, message)
+        if not hotel and text in {"at the resort you recommended", "the resort you recommended",
+                                 "at your recommended resort", "at the hotel you recommended",
+                                 "your recommended hotel", "your recommended resort"}:
+            hotel = matched_hotel(state, state.recent_hotel_candidate)
+            if not hotel:
+                return clarify("Which resort from our earlier shortlist do you mean?", "activity_scope_needed")
         if not hotel and text in {"resort", "hotel", "at the resort", "at the hotel", "at resort", "at hotel",
                                  "resort activities", "hotel activities", "at the property", "in the resort"}:
             hotel = matched_hotel(state, state.recent_hotel_candidate)

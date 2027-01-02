@@ -366,6 +366,25 @@ def explicit_final_recap(message):
         r"[.!? ]*\s*", message, re.I))
 
 
+def explicit_single_destination_pick(task_input):
+    """A narrow output-cardinality contract, not a destination ranker."""
+    return bool(task_input.candidate_names
+        and task_input.recent_research_subject != "hotel"
+        and (not task_input.context.destination or task_input.recent_research_subject == "discovery")
+        and re.fullmatch(
+            r"\s*(?:which (?:one|(?:of )?these(?: destinations)?) "
+            r"(?:would you recommend(?: most)?|(?:is|would be) (?:the )?best)"
+            r"|which (?:is|would be) (?:the )?best)"
+            r"(?: for (?:our|my|the) (?:family|trip))?(?:,? and why)?[?!. ]*",
+            task_input.message, re.I))
+
+
+def single_pick_needs_choice(proposal, task_input):
+    return bool(explicit_single_destination_pick(task_input)
+        and proposal.retained_view == "recommend_one"
+        and not proposal.selected_candidate)
+
+
 def normalize_retained_proposal(proposal, task_input):
     """Repair a model-selected display intent, never authorize fresh research."""
     # Explicit share-ready recap of an unchanged retained itinerary. Repair
@@ -383,6 +402,25 @@ def normalize_retained_proposal(proposal, task_input):
             "retained_view": "recap", "intent_quote": task_input.message,
             "research_scope": "", "compare_previous_candidates": False,
             "selected_candidate": "", "reply": "", "follow_up_question": ""})
+    # For a standalone single-pick request, preserve cardinality even if
+    # the model labels it a comparison. The model must choose an exact retained
+    # name; the application never guesses a ranking or starts fresh research.
+    if (explicit_single_destination_pick(task_input)
+            and not task_input.pending_actions and not proposal.updates
+            and not proposal.replace_trip_location
+            and not proposal.resume_pending and not (proposal.tool_name or proposal.tool_arguments or proposal.response_mode)
+            and proposal.execution_type != ExecutionType.TOOL
+            and proposal.actions in ([], [Capability.DISCOVERY])):
+        choice = _norm(proposal.selected_candidate)
+        matches = [name for name in task_input.candidate_names if choice and choice in {
+            _norm(name), _norm(name.rsplit(",", 1)[0]), _norm(name.rsplit(",", 1)[-1])}]
+        return proposal.model_copy(update={
+            "actions": [Capability.DISCOVERY], "execution_type": ExecutionType.SPECIALIST,
+            "retained_view": "recommend_one", "intent_quote": task_input.message,
+            "candidate_limit": 1, "compare_previous_candidates": True,
+            "material_context_change": False,
+            "selected_candidate": matches[0] if len(matches) == 1 else "",
+            "research_scope": "", "reply": "", "follow_up_question": ""})
     # An explicit no-new-research boundary wins over a contradictory
     # model route. This is a narrow user instruction, not a general intent parser.
     if (re.search(r"\bonly compare (?:the )?hotels (?:already|previously) listed\b",
@@ -408,15 +446,19 @@ def normalize_retained_proposal(proposal, task_input):
             "response_mode": "", "reply": "", "follow_up_question": ""})
     # Protect a model-selected hotel action from expanding a clear, unchanged
     # value-for-money shortlist follow-up into a new search for alternatives.
-    if (proposal.actions == [Capability.HOTEL] and proposal.execution_type == "specialist"
+    if (proposal.actions in ([], [Capability.HOTEL])
+            and proposal.execution_type != ExecutionType.TOOL
             and task_input.retained_hotel_names and not proposal.retained_view
             and not proposal.updates and not proposal.material_context_change
             and not proposal.resume_pending and not proposal.replace_trip_location
             and not task_input.pending_actions
-            and re.fullmatch(r"\s*which (?:of (?:these|those) )?(?:hotel|resort|property|stay)s? "
-                             r"(?:provides?|offers?|gives?|is) (?:the )?best value(?: for money)?[?!. ]*",
-                             task_input.message, re.I)):
-        proposal = proposal.model_copy(update={"research_scope": "hotel_compare"})
+            and not (proposal.tool_name or proposal.tool_arguments or proposal.response_mode)):
+        from trip_planner.services.contextual_followup import BEST_VALUE
+        if BEST_VALUE.fullmatch(task_input.message):
+            proposal = proposal.model_copy(update={
+                "research_scope": "hotel_compare", "actions": [Capability.HOTEL],
+                "execution_type": ExecutionType.SPECIALIST, "candidate_limit": 1,
+                "intent_quote": task_input.message, "reply": "", "follow_up_question": ""})
     # Narrow protection for a standalone total-cost question on a model-selected
     # planning route. It does not interpret multi-intent questions or new facts.
     if (proposal.actions in ([Capability.COMPLETE], [Capability.ITINERARY])
@@ -610,7 +652,19 @@ def confirmed_itinerary_restatement(proposal, task_input, validated, rejected):
     if (proposal.actions != [Capability.ITINERARY] or proposal.execution_type != "specialist"
             or not proposal.material_context_change or proposal.resume_pending or proposal.replace_trip_location
             or rejected or validated.updates or not proposal.updates
+            or task_input.pending_actions
             or not task_input.context.destination or not task_input.context.duration_days):
+        return False
+    # A relative change ("add four days") is not an absolute restatement.
+    # A new date/location/party request must not be waived merely because a
+    # second quoted value happens to match the old context.
+    if re.search(r"\b(?:add|extend by|reduce by|another|extra|fewer|longer|shorter|"
+                 r"new dates?|change (?:my |our |the )?(?:dates?|destination|origin|party)|"
+                 r"switch|instead of)\b", task_input.message, re.I):
+        return False
+    if (re.search(r"\bbudget\b|₹", task_input.message, re.I)
+            and re.search(r"\bdays?\b", task_input.message, re.I)
+            and not {"duration_days", "total_budget"} <= {r.field for r in proposal.updates}):
         return False
     for row in proposal.updates:
         if (row.field not in {"duration_days", "total_budget"} or row.clear
@@ -622,6 +676,26 @@ def confirmed_itinerary_restatement(proposal, task_input, validated, rejected):
         except (ValidationError, ValueError, InvalidOperation):
             return False
     return True
+
+
+def reviewed_itinerary_restatement(original, repair, task_input, validated,
+                                   rejected, corrected, correction_rejected):
+    """Recognize a no-op only when the bounded correction proves it.
+
+    Do not allow a correction to erase a genuinely changed or rejected field.
+    Do not accept the correction's independent routing decision.
+    """
+    if (rejected or correction_rejected or validated.updates or corrected.updates
+            or task_input.pending_actions or original.actions != [Capability.ITINERARY]
+            or original.execution_type != "specialist" or not original.material_context_change
+            or original.replace_trip_location or original.resume_pending):
+        return False
+    old_fields = {r.field for r in original.updates}
+    new_fields = {r.field for r in repair.updates}
+    if not old_fields <= new_fields or any(not is_unchanged(r, task_input.context) for r in original.updates):
+        return False
+    retained = original.model_copy(update={"updates": repair.updates})
+    return confirmed_itinerary_restatement(retained, task_input, corrected, correction_rejected)
 
 
 def combined_decision(proposal, context, *, pending_actions=(), validated=None, rejected=()):

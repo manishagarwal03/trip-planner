@@ -44,7 +44,7 @@ def safe_metrics(metrics):
                              ("research_contract_status", {"complete","incomplete"}),
                              ("budget_assessment", {"unknown","exceeds","within_estimate","may_exceed"}),
                              ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
-                             ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}),
+                             ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear", "recap", "recap_unavailable", "comparison_offer", "accepted_hotel_offer"}),
                              ("status", {"ok","empty","partial","error","failed","denied","unavailable","invalid_arguments"})):
             if m.get(key) in allowed:
                 item[key] = m[key]
@@ -62,7 +62,7 @@ def safe_routing(routing):
     for key, allowed in (("execution_type", {"direct_reply","clarification","tool","specialist"}),
                          ("direct_lookup", set(TOOLS)),
                          ("research_scope", {"hotel_compare", "budget_estimate", "activities_only"}),
-                             ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}),
+                             ("reference_outcome", {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear", "recap", "recap_unavailable", "comparison_offer", "accepted_hotel_offer"}),
                          ("synthesis_status", {"applied","fallback","skipped"})):
         if routing.get(key) in allowed:
             out[key] = routing[key]

@@ -574,6 +574,20 @@ def _recover_explicit(ctx, message, actions, applied):
 
 
 
+def compatible_discovery_candidates(state):
+    """Same known-constraint gate for a recommendation and its later acceptance."""
+    ctx = state.context
+    return [c for c in state.discoveries
+            if normalize_country(c.country) not in excluded_keys(ctx.constraints.excluded_countries)
+            and not (ctx.travel_scope and ctx.origin_country and
+                     (normalize_country(c.country) == normalize_country(ctx.origin_country)) != (ctx.travel_scope == "domestic"))
+            and not (ctx.constraints.direct_flights_only and c.nonstop is False)
+            and not (ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is not None
+                     and c.estimated_max_flight_hours > ctx.constraints.max_flight_hours)
+            and not (ctx.max_drive_hours is not None and c.estimated_drive_hours is not None
+                     and c.estimated_drive_hours > ctx.max_drive_hours)]
+
+
 def explicit_retained_selection(state, message):
     """Resolve a positive selection clause against the actual shortlist.
 
@@ -589,18 +603,44 @@ def explicit_retained_selection(state, message):
         return None
     target = _norm(match[1]).strip()
     if target in {"your recommendation", "your recommended option", "your top pick"}:
+        if state.recent_research_subject == "hotel":
+            return None
         target = _norm(state.last_recommended_candidate or "")
-    matches = [c for c in state.discoveries
+    matches = [c for c in compatible_discovery_candidates(state)
                if target in {_norm(c.city_or_region), _norm(f"{c.city_or_region}, {c.country}")}]
     if len(matches) != 1:
         return None
     # Do not silently undo confirmation if the user immediately contradicts it.
     if re.search(r"\b(?:actually|instead|not that|changed (?:my|our) mind|rather go)\b", message[match.end():], re.I):
         return None
-    candidate = matches[0]
-    if normalize_country(candidate.country) in excluded_keys(state.context.constraints.excluded_countries):
-        return None
-    return candidate, match[0].strip()
+    return matches[0], match[0].strip()
+
+
+def bind_retained_selection(state, message, updates, rejected):
+    """Bind the accepted retained entity; only supersede rows about that clause.
+
+    Concierge decides actions. A wrong resolved name emitted against the
+    explicit acceptance quote cannot override the actual retained reference.
+    Leave independently quoted/contradictory location edits on the strict path.
+    """
+    selection = explicit_retained_selection(state, message)
+    if not selection:
+        return updates, rejected, False
+    candidate, quote = selection
+    if (state.context.destination == candidate.city_or_region
+            and state.context.destination_country == candidate.country):
+        return updates, rejected, False
+    location_rows = [u for u in updates if u.field.value in {"destination", "destination_country"}]
+    if any(u.clear or not _contains(quote, u.quote) for u in location_rows):
+        return updates, rejected, False
+    # A rejected independently quoted country/destination row lacks reliable
+    # evidence. Only the destination reference may be restored here, and no
+    # country rejection is waived.
+    if any(r.get("field") == "destination_country" for r in rejected):
+        return updates, rejected, False
+    rows = [u for u in updates if u.field.value not in {"destination", "destination_country"}]
+    rows.append(ContextUpdate(field="destination", values=[candidate.city_or_region], quote=quote))
+    return rows, [r for r in rejected if r.get("field") != "destination"], True
 
 
 def prepare_decision(state: ConversationState, proposed: RouterDecision, message: str, current_date,

@@ -32,7 +32,7 @@ def safe_routing(routing):
               if k in routing and isinstance(routing[k], (str, bool))}
     if routing.get("research_scope") in {"hotel_compare", "budget_estimate", "activities_only"}:
         result["research_scope"] = routing["research_scope"]
-    if routing.get("reference_outcome") in {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear"}:
+    if routing.get("reference_outcome") in {"hotel_pick", "hotel_activities", "budget_recap", "activity_scope_needed", "activity_destination", "value_unresolved", "hotel_reference", "reference_unclear", "recap", "recap_unavailable", "comparison_offer", "accepted_hotel_offer"}:
         result["reference_outcome"] = routing["reference_outcome"]
     if type(routing.get("presentation_table_count")) is int and 0 < routing["presentation_table_count"] <= 4:
         result["presentation_table_count"] = routing["presentation_table_count"]

@@ -13,7 +13,7 @@ from trip_planner.models.hotel import HotelResearchReport
 from trip_planner.models.plan import ItineraryReport
 from trip_planner.models.transportation import TransportationReport
 from trip_planner.services.candidate_validation import normalize_country, normalize_text
-from trip_planner.services.conversation_policy import excluded_keys
+from trip_planner.services.conversation_policy import excluded_keys, compatible_discovery_candidates
 from trip_planner.services.conversation import report_findings
 
 
@@ -353,6 +353,52 @@ def protect_itinerary_budget(report, context):
     return report.model_copy(update={"limitations": list(dict.fromkeys([*report.limitations, note]))})
 
 
+def shareable_itinerary(report, ctx, footnotes):
+    """Share-ready view of the stored plan, with reconciled total and caveats."""
+    from trip_planner.services.budget import normalize_itinerary_costs, cost_findings
+    normalized = normalize_itinerary_costs(report, ctx)
+    route = " → ".join(x for x in (ctx.origin, ctx.destination) if x)
+    facts = [route, f"{ctx.duration_days} days" if ctx.duration_days else "",
+             f"{ctx.party_size} travellers" if ctx.party_size else ""]
+    if ctx.travellers:
+        if ctx.travellers.adults is not None:
+            facts.append(f"{ctx.travellers.adults} adult" + ("s" if ctx.travellers.adults != 1 else ""))
+        if ctx.travellers.children_count is not None:
+            facts.append(f"{ctx.travellers.children_count} " + ("child" if ctx.travellers.children_count == 1 else "children"))
+    if ctx.start_date and ctx.return_date:
+        facts.append(f"{ctx.start_date.isoformat()} to {ctx.return_date.isoformat()}")
+    if ctx.mobility_preferences:
+        facts.append(", ".join(ctx.mobility_preferences))
+    if ctx.preferences.dietary_preferences:
+        facts.append(", ".join(ctx.preferences.dietary_preferences))
+    lines = ["**Trip at a glance**", " · ".join(x for x in facts if x) or "Saved trip details",
+             "**Suggested itinerary**"]
+    if ctx.duration_days and {d.day for d in report.days} != set(range(1, ctx.duration_days + 1)):
+        lines.append("The saved itinerary is incomplete; only the recorded days are shown.")
+    for day in normalized.days:
+        parts = ["; ".join(day.activities), day.transport_notes or "",
+                 "Check: " + "; ".join(day.considerations) if day.considerations else ""]
+        detail = " — ".join(x for x in parts if x) or "No detailed activities recorded."
+        lines.append(f"**Day {day.day}: {day.title}**\n" + detail + footnotes.cite(day.evidence_ids))
+    budget = ctx.constraints.total_budget
+    if budget:
+        lines.append(f"**Trip budget:** {budget.currency} {budget.amount:,}")
+    cost_rows = cost_findings(report.cost_items, ctx)
+    if report.cost_items or budget:
+        total = cost_rows[-1]
+        lines.append(f"**{total.title}:** {total.detail}" + footnotes.cite(
+            [eid for item in report.cost_items for eid in item.evidence_ids]))
+    # All non-cost findings and limitations survive; don't copy duplicate
+    # category details or replace actual constraints with a generic warning.
+    cost_titles = {f.title for f in cost_rows}
+    for f in normalized.findings:
+        if f.title not in cost_titles:
+            lines.append(f"**{f.title}** — {f.detail}" + footnotes.cite(f.evidence_ids))
+    lines.extend(normalized.limitations)
+    lines.append("**Bottom line:** This is your saved provisional plan, not a fresh lookup or a booking confirmation. Confirm opening hours, route conditions, availability and costs before committing.")
+    return "\n\n".join(lines)
+
+
 def retained_response(proposal, state, prior_context, routing, footnotes, *, message=""):
     """Return (reply, reused) or None for the ordinary research path.
 
@@ -362,6 +408,8 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
     view = getattr(proposal, "retained_view", "")
     if not view:
         return None
+    if any(e.kind not in {"search", "extract"} for e in state.evidence):
+        return ("I don't have compatible web-generated research to reuse for that request.", False)
     if (state.context != prior_context or routing.get("applied_fields")
             or routing.get("rejected_updates") or routing.get("context_extraction_failed")
             or routing.get("context_advisory_transport") or routing.get("resumed_actions")
@@ -373,15 +421,7 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
     action = actions[0]
     if view in {"recommend_one", "compare"} and action == Capability.DISCOVERY:
         ctx = state.context
-        candidates = [c for c in state.discoveries if
-            normalize_country(c.country) not in excluded_keys(ctx.constraints.excluded_countries)
-            and not (ctx.travel_scope and ctx.origin_country and
-                     (normalize_country(c.country) == normalize_country(ctx.origin_country)) != (ctx.travel_scope == "domestic"))
-            and not (ctx.constraints.direct_flights_only and c.nonstop is False)
-            and not (ctx.constraints.max_flight_hours is not None and c.estimated_max_flight_hours is not None
-                     and c.estimated_max_flight_hours > ctx.constraints.max_flight_hours)
-            and not (ctx.max_drive_hours is not None and c.estimated_drive_hours is not None
-                     and c.estimated_drive_hours > ctx.max_drive_hours)]
+        candidates = compatible_discovery_candidates(state)
         if view == "recommend_one":
             choice = normalize_text(getattr(proposal, "selected_candidate", ""))
             matches = [c for c in candidates if normalize_text(f"{c.city_or_region}, {c.country}") == choice]
@@ -439,8 +479,7 @@ def retained_response(proposal, state, prior_context, routing, footnotes, *, mes
                 if explicit_final_recap(message) and not getattr(report, "days", []):
                     return ("I don't have a day-by-day trip plan to summarize yet. Ask me to prepare the itinerary first.", False)
                 if explicit_final_recap(message) and isinstance(report, ItineraryReport):
-                    from trip_planner.services.budget import normalize_itinerary_costs
-                    report = normalize_itinerary_costs(report, state.context)
+                    return shareable_itinerary(report, state.context, footnotes), True
             return ("Here is the earlier research, not a fresh lookup.\n\n"
                     + compact_report(action, report, footnotes, context=state.context, message=message), True)
     return ("I don't have compatible retained research for that request. Would you like a fresh lookup?", False)

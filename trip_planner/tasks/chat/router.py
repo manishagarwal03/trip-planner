@@ -45,7 +45,10 @@ assistant question (the end of recent_messages is preserved). If the user
 accepts one specific offered research action, select that capability and use
 the actual affirmative reply as intent_quote. Do not treat an ambiguous yes to
 multiple alternatives as a choice; clarify which one. Acknowledgement alone
-does not request research.
+does not request research. If the user asks you to offer a comparison before
+researching, use direct_reply, no actions or tool, and one closed question:
+"Would you like me to compare three resorts?" (use the requested count).
+Do not offer multiple capabilities in the same question.
 When the user explicitly accepts "your recommendation", resolve only the
 last_recommended_candidate if it matches a retained option. Quote the user's
 acceptance; emit that exact candidate as destination and execute any additional

@@ -15,14 +15,15 @@ from trip_planner.tasks.conversation import get_task_definition
 from trip_planner.tasks.chat.router import UnderstandTurnTask
 from trip_planner.tasks.chat.context import ExtractContextTask
 from trip_planner.services.conversation_policy import _contains, _value, has_material_context_rejection, actionable_context_rejections
-from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows, normalize_retained_proposal, confirmed_itinerary_restatement
+from trip_planner.services.structured_output import safe_validation_errors, validate_context_rows, combined_decision, material_change_requested, normalize_pending_proposal, material_flag_only, can_research_advisory_transport, normalize_research_proposal, needs_context_audit, merge_additive_review_rows, normalize_retained_proposal, confirmed_itinerary_restatement, reviewed_itinerary_restatement, single_pick_needs_choice
 
 
 class InvalidStructuredOutput(RuntimeError):
     """Only structured contract failures are eligible for an application retry."""
-    def __init__(self, message, token_usage=None):
+    def __init__(self, message, token_usage=None, *, reason=None):
         super().__init__(message)
         self.token_usage = token_usage or {}
+        self.reason = reason
 
 
 class StructuredExecutionError(RuntimeError):
@@ -99,6 +100,9 @@ class ConversationRuntime:
                 if not usage_recorded:
                     add_usage(getattr(exc, "token_usage", {}))
                 errors = safe_validation_errors(exc)
+                if isinstance(exc, InvalidStructuredOutput) and exc.reason == "single_pick_requires_exact_retained_name":
+                    errors = [{"location": "selected_candidate", "type": "invalid_reference",
+                               "reason": "single_pick_requires_exact_retained_name"}]
                 metric["structured_errors"].extend(errors)
                 metric["failed_structured_attempts"] += 1
                 if attempt == max_attempts:
@@ -117,6 +121,9 @@ class ConversationRuntime:
 
         def transform(proposal):
             proposal = normalize_retained_proposal(proposal, task_input)
+            if single_pick_needs_choice(proposal, task_input):
+                raise InvalidStructuredOutput("Choose one exact retained candidate name",
+                    reason="single_pick_requires_exact_retained_name")
             decision = combined_decision(proposal, task_input.context, pending_actions=task_input.pending_actions)
             if ((decision.actions or decision.context_extraction_required) and
                     not _contains(task_input.message, decision.intent_quote)):
@@ -128,8 +135,11 @@ class ConversationRuntime:
         except StructuredExecutionError as exc:
             # This task has no research tools; only locally rejected structured outputs reach here.
             exc.metric["safe_preflight_failure"] = True
+            unresolved_pick = any(e.get("reason") == "single_pick_requires_exact_retained_name"
+                                  for e in exc.metric.get("structured_errors", []))
             return CombinedTurnDecision(execution_type="direct_reply", context_extraction_required=False,
-                reply="I couldn't reliably interpret that request. Please rephrase it."), exc.metric
+                reply=("I couldn't identify one supported recommendation from our earlier shortlist."
+                    if unresolved_pick else "I couldn't reliably interpret that request. Please rephrase it.")), exc.metric
 
         if self.context_proposal_observer is not None:
             self.context_proposal_observer("initial", proposal)
@@ -183,6 +193,9 @@ class ConversationRuntime:
                     + ". Copy exact evidence from the latest message, omit unsupported values.")
             if missing_material:
                 hint += " A required material delta is missing. Include newly stated required facts; do not repeat old state."
+                if proposal.actions == [Capability.ITINERARY]:
+                    hint += (" If the user explicitly restated already-confirmed duration or budget for a new plan, "
+                             "return those exact quoted rows so the application can verify the no-op; do not invent changes.")
             if audit:
                 hint += (" Accuracy review: independently scan the entire latest user message for EVERY explicitly stated "
                          "trip fact and mandatory constraint, even when omitted by the first extraction. "
@@ -197,8 +210,12 @@ class ConversationRuntime:
                 repair, repair_metric = self._execute_structured(UnderstandTurnTask, repair_input, max_attempts=1)
                 if self.context_proposal_observer is not None:
                     self.context_proposal_observer("repair", repair)
-                corrected, _ = validate_context_rows(repair, task_input.message,
+                corrected, correction_rejected = validate_context_rows(repair, task_input.message,
                     context=task_input.context, unchanged=unchanged)
+                if missing_material and reviewed_itinerary_restatement(
+                        proposal, repair, task_input, validated, rejected, corrected, correction_rejected):
+                    proposal = proposal.model_copy(update={"material_context_change": False})
+                    metric["context_confirmed_restatement"] = True
                 additions = []
                 for row in corrected.updates:
                     if (row.field.value in accepted_fields or

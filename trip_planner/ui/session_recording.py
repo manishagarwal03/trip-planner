@@ -180,7 +180,7 @@ def request_outcome(result):
         return "execution_failed"
     metrics = result.get("metrics", [])
     routing = result.get("routing", {})
-    if (routing.get("reference_outcome") == "value_unresolved"
+    if (routing.get("reference_outcome") in {"value_unresolved", "recap_unavailable"}
             or any(m.get("research_contract_status") == "incomplete" or m.get("budget_estimate_complete") is False for m in metrics)):
         return "partial_or_incomplete"
     if (any(m.get("failed") for m in metrics) or routing.get("context_extraction_failed")):

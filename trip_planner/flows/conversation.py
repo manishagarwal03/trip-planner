@@ -18,7 +18,7 @@ from trip_planner.services.conversation import (
 
 from trip_planner.services.conversation_policy import (prepare_decision,
     can_continue_without_context, has_material_context_rejection, blocking_context_rejections,
-    partial_context_on_block, context_clarification, can_plan_provisionally, explicit_retained_selection,
+    partial_context_on_block, context_clarification, can_plan_provisionally, bind_retained_selection,
     active_duration_repair, discovery_duration_repair, duration_repair_answer)
 from trip_planner.services.conversation_presentation import (
     candidate_summaries, SourceFootnotes, compact_discovery, compact_report,
@@ -35,7 +35,7 @@ from trip_planner.services.research_contract import guidance, required_research
 from trip_planner.services.budget import normalize_itinerary_costs, safe_hotel_comparison, cost_findings, assess_costs, hotel_budget_findings
 from trip_planner.services.geographic_resolution import researched_origin_country
 from trip_planner.services.contextual_followup import (
-    BEST_VALUE, local_followup, hotel_summaries, matched_hotel, priced_choice, value_reply, web_hotel_report, retained_budget_complete,
+    BEST_VALUE, local_followup, accepted_offer, hotel_summaries, matched_hotel, priced_choice, value_reply, web_hotel_report, retained_budget_complete,
 )
 
 
@@ -82,6 +82,7 @@ class ConversationFlow(Flow[TurnState]):
         self._prior_discoveries = []
         self._prior_itinerary = conversation.reports.get("itinerary")
         self._reference_outcome = ""
+        self._accepted_offer = None
         self._hotel_candidate = None
         self._successful_subject = None
         self._prior_hotel_candidate = conversation.recent_hotel_candidate
@@ -108,6 +109,8 @@ class ConversationFlow(Flow[TurnState]):
                       "token_usage": {}, "local_reply": True, "context_repair_answer": True}
         elif local is not None:
             decision = local
+            if self._reference_outcome == "accepted_hotel_offer":
+                self._accepted_offer = accepted_offer(state, self.state.message)
             metric = {"stage": "understand_turn", "elapsed_seconds": 0.0,
                       "token_usage": {}, "local_reply": True, "reference_outcome": self._reference_outcome}
         elif greeting:
@@ -180,23 +183,15 @@ class ConversationFlow(Flow[TurnState]):
                 self.state.routing["context_handled_inline"] = True
                 # Referential selection is validation of explicit consent, not
                 # keyword routing. The Concierge still owns the capability.
-                selection = explicit_retained_selection(state, self.state.message)
-                if (selection and Capability.DISCOVERY not in intent.actions
+                if (Capability.DISCOVERY not in intent.actions
                         and intent.execution_type in {"direct_reply", "specialist"}
-                        and not self._intent_metric.get("context_advisory_transport")
-                        and (intent.actions or intent.context_extraction_required)):
-                    candidate, quote = selection
-                    # Never overwrite a conflicting location proposal.
-                    destinations = [u for u in updates if u.field.value == "destination"]
-                    if not destinations or all(not u.clear and u.values in (
-                            [candidate.city_or_region], [f"{candidate.city_or_region}, {candidate.country}"])
-                            for u in destinations):
-                        if (state.context.destination != candidate.city_or_region
-                                or state.context.destination_country != candidate.country):
-                            updates = [u for u in updates if u.field.value != "destination"] + [
-                                ContextUpdate(field="destination", values=[candidate.city_or_region], quote=quote)]
-                            pre_rejected = [r for r in pre_rejected if r.get("field") != "destination"]
-                            extracted = True
+                        and not self._intent_metric.get("context_advisory_transport")):
+                    updates, pre_rejected, bound = bind_retained_selection(
+                        state, self.state.message, updates, pre_rejected)
+                    if bound:
+                        intent = intent.model_copy(update={"context_extraction_required": True})
+                        self._intent = intent
+                        extracted = True
             elif intent.context_extraction_required:
                 try:
                     result, metric = self._runtime.extract_context(ContextExtractionInput(
@@ -457,7 +452,8 @@ class ConversationFlow(Flow[TurnState]):
             # Do not require text from a report field omitted by that renderer.
             normalized = lambda s: " ".join(s.casefold().split())
             protected = [x for x in protected if normalized(strip_citations(x)) in normalized(strip_citations(source_draft))]
-            request = safe_request(state, self.state.message, draft, labels, protected,
+            request = safe_request(state, self._accepted_offer.request if self._accepted_offer else self.state.message,
+                                   draft, labels, protected,
                                    required_question=question or "", forbidden=forbidden, fixed_tables=tables)
             try:
                 result, metric = synthesize(request)
@@ -565,7 +561,10 @@ class ConversationFlow(Flow[TurnState]):
                     if self.state.actions[0] == Capability.ITINERARY:
                         from trip_planner.services.structured_output import explicit_final_recap
                         if explicit_final_recap(self.state.message):
-                            retained_report = normalize_itinerary_costs(retained_report, state.context)
+                            labels, _ = report_anchors(retained_report)
+                            self.state.reply = self._present_research(reply, footnotes, labels=labels,
+                                eligible=False, skip_reason="deterministic_retained")
+                            return
                     labels, protected = report_anchors(retained_report)
                     protected.append("Here is the earlier research, not a fresh lookup.")
                     if self.state.actions[0] == Capability.HOTEL:
@@ -634,8 +633,10 @@ class ConversationFlow(Flow[TurnState]):
                                   + ("; " + day.transport_notes if day.transport_notes else ""), 650))
                     for day in prior_days[:5]]
             try:
+                offer = self._accepted_offer
                 task_input = SpecialistInput(
                     context=state.context, message=(
+                        offer.request if offer else
                         f"What activities can we do around {state.context.destination}? Use confirmed family preferences."
                         if self._reference_outcome == "activity_destination" else self.state.message),
                     pending_request=next((p.request for p in self.state.resumed if p.action == action), None),
@@ -661,7 +662,7 @@ class ConversationFlow(Flow[TurnState]):
                     # disabled on a degraded combined turn.
                     policy = (replace(policy, flights=False)
                               if self.state.routing.get("context_handled_inline") else LiveToolPolicy())
-                if any(p.context_repair for p in self.state.resumed):
+                if offer or any(p.context_repair for p in self.state.resumed):
                     policy = LiveToolPolicy()
                 if provisional or (scope and not set(required_research(
                         action, task_input.pending_request or task_input.message)) & {"flights", "places", "route"}):
