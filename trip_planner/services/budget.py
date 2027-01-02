@@ -114,6 +114,41 @@ def normalize_itinerary_costs(report, ctx, *, budget_only=False):
     return report.model_copy(update={"findings": findings})
 
 
+def hotel_rate_unit(price_basis):
+    """Classify explicit rate units only; no assumed occupancy or child rate.
+
+    Older reports use free-text price_basis. A room description does not
+    override an explicit per-person rate; contradictory units stay unknown.
+    """
+    basis = (price_basis or "").casefold()
+    person = bool(re.search(r"\b(?:per|each)[ -]+(?:person|guest|adult|child|travell?er|pax)\b|"
+                            r"\b(?:person|guest|adult|child|travell?er|pax)\s*/\s*night\b|"
+                            r"\bpppn\b|\bpp\b|\bp\.p\.(?=\s|$)", basis))
+    explicit_room = bool(re.search(r"\b(?:per|each)[ -]room\b|\broom\s*/\s*night\b", basis))
+    # An explicit non-nightly or non-room unit, or variable/mixed pricing,
+    # cannot be safely converted to a nightly family accommodation estimate.
+    if re.search(r"\b(?:per[ -]+(?:stay|package|family|group|couple|bed|week|month|day|hour)|"
+                 r"(?:per|each)\s+night\s+or)\b", basis):
+        return None
+    if person and explicit_room:
+        return None
+    if person:
+        return "person"
+    if explicit_room or re.search(r"\broom (?:rate|price|tariff)\b|\bone room\b", basis):
+        return "room"
+    return None
+
+
+def comparable_room_rates(hotels):
+    """A provisional price comparison requires the same explicit room basis.
+
+    Matching wording is deliberately conservative; it is not confirmation
+    that taxes, family occupancy, dates or inclusions match.
+    """
+    return bool(hotels and all(hotel_rate_unit(h.price_basis) == "room" for h in hotels)
+                and len({" ".join(h.price_basis.casefold().split()) for h in hotels}) == 1)
+
+
 def hotel_budget_findings(hotels, ctx):
     """Price × nights is an accommodation estimate only, not a full-trip cost.
 
@@ -128,19 +163,27 @@ def hotel_budget_findings(hotels, ctx):
         detail = "Comparable nightly pricing is not established."
         if rate is not None and hotel.price_basis and hotel.price_evidence_ids:
             detail = f"Indicative nightly rate: {_money(rate.currency, rate.amount)} ({hotel.price_basis})."
-            if nights is not None and nights > 0:
+            unit = hotel_rate_unit(hotel.price_basis)
+            if nights is not None and nights > 0 and unit:
                 stay = rate.amount * nights
-                detail += f" At that quoted rate, {nights} nights cost {_money(rate.currency, stay)} for the quoted rate unit."
-                if budget and budget.currency == rate.currency:
+                label = "one person at the quoted rate" if unit == "person" else "one room"
+                detail += f" At that rate, {nights} nights cost {_money(rate.currency, stay)} for {label}."
+                if unit == "person":
+                    detail += " This is not the family total; confirm rates for every traveller, including children, before comparing with the trip budget."
+                elif budget and budget.currency == rate.currency:
                     remaining = budget.amount - stay
                     if remaining < 0:
-                        detail += " Accommodation alone would exceed the trip budget at this rate."
+                        detail += " Even one room at this rate would exceed the trip budget."
                     elif remaining == 0:
-                        detail += " Accommodation alone would use the entire trip budget at this rate."
+                        detail += " Even one room at this rate would use the entire trip budget."
                     else:
-                        detail += f" That leaves {_money(rate.currency, remaining)} for all other costs, before any extra room or child charges."
-                elif budget:
+                        detail += (f" If one room at this rate covers every traveller, the remaining trip budget would be "
+                                   f"{_money(rate.currency, remaining)} before taxes and other costs. "
+                                   "Family occupancy and charges are not confirmed.")
+                if budget and budget.currency != rate.currency:
                     detail += " The price and budget currencies differ; no budget comparison is made."
+            elif unit is None:
+                detail += " The price unit is unclear; confirm whether it covers one room or one person. No stay total or budget remainder is calculated."
             elif nights is None:
                 detail += " Trip nights are not established."
         if hotel.family_friendly is True:
@@ -154,7 +197,8 @@ def hotel_budget_findings(hotels, ctx):
     available = [h for h in hotels if h.estimated_nightly_price is not None and h.price_basis
                  and h.price_evidence_ids]
     note = ""
-    if len(available) >= 2 and len({h.estimated_nightly_price.currency for h in available}) == 1:
+    if (len(available) >= 2 and comparable_room_rates(available)
+            and len({h.estimated_nightly_price.currency for h in available}) == 1):
         cheapest = min(available, key=lambda h: h.estimated_nightly_price.amount)
         if sum(h.estimated_nightly_price.amount == cheapest.estimated_nightly_price.amount for h in available) == 1:
             note = f"{cheapest.name} has the lowest reported nightly rate among the priced options; it is a candidate to check first, not a confirmed best-value choice. "

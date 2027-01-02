@@ -373,9 +373,9 @@ def explicit_single_destination_pick(task_input):
         and (not task_input.context.destination or task_input.recent_research_subject == "discovery")
         and re.fullmatch(
             r"\s*(?:which (?:one|(?:of )?these(?: destinations)?) "
-            r"(?:would you recommend(?: most)?|(?:is|would be) (?:the )?best)"
+            r"(?:would you recommend(?: (?:the )?most)?|(?:is|would be) (?:the )?best)"
             r"|which (?:is|would be) (?:the )?best)"
-            r"(?: for (?:our|my|the) (?:family|trip))?(?:,? and why)?[?!. ]*",
+            r"(?: for (?:us|me|(?:our|my|the) (?:family|trip)))?(?:,? and why)?[?!. ]*",
             task_input.message, re.I))
 
 
@@ -406,7 +406,11 @@ def normalize_retained_proposal(proposal, task_input):
     # the model labels it a comparison. The model must choose an exact retained
     # name; the application never guesses a ranking or starts fresh research.
     if (explicit_single_destination_pick(task_input)
-            and not task_input.pending_actions and not proposal.updates
+            and not task_input.pending_actions
+            # The exact question asks for a recommendation, never confirmation.
+            # Only discard a hallucinated location delta, not other updates.
+            and all(row.field in {"destination", "destination_country"} and not row.clear
+                    for row in proposal.updates)
             and not proposal.replace_trip_location
             and not proposal.resume_pending and not (proposal.tool_name or proposal.tool_arguments or proposal.response_mode)
             and proposal.execution_type != ExecutionType.TOOL
@@ -418,7 +422,7 @@ def normalize_retained_proposal(proposal, task_input):
             "actions": [Capability.DISCOVERY], "execution_type": ExecutionType.SPECIALIST,
             "retained_view": "recommend_one", "intent_quote": task_input.message,
             "candidate_limit": 1, "compare_previous_candidates": True,
-            "material_context_change": False,
+            "material_context_change": False, "updates": [],
             "selected_candidate": matches[0] if len(matches) == 1 else "",
             "research_scope": "", "reply": "", "follow_up_question": ""})
     # An explicit no-new-research boundary wins over a contradictory

@@ -22,8 +22,11 @@ best value without comparable price basis and inclusions; distinguish best fit
 from best value. No new properties or recommended areas. For this mode, return the same named properties in hotels with typed
 estimated_nightly_price, price_basis and price_evidence_ids when supported.
 Missing price is null. Do not claim the total trip budget fits on the basis of
-a nightly room rate; the application computes accommodation expense and budget
-remaining, not booking feasibility. Findings may explain non-price differences,
+a nightly rate; the application computes only unit-specific estimates.
+Preserve the exact advertised price unit in price_basis (per room, per person,
+per adult, per child, or unclear). Never relabel a per-person price as a room
+rate, infer a child tariff, or subtract a single traveller rate from the family
+budget. Do not calculate a family total without explicit applicable rates. Findings may explain non-price differences,
 but must not invent totals or a confirmed ranking.
 Answer the accommodation question only, focusing on the city specified in the latest message or base_city. For named properties, use focused web searches before asserting amenities. Suggest a few suitable areas or named
 properties when relevant, supported by retrieved sources. Match family size,

@@ -68,7 +68,9 @@ as questions. Never ask the same unanswered setup question on consecutive turns;
 Retained research: candidate_summaries is bounded previously validated generated
 research, not current facts. When sufficient for a shortlist follow-up, use
 specialist/discovery with compare_previous_candidates=true:
-- "Which of these is best and why?" -> retained_view="recommend_one", set
+- "Which of these is best and why?" or "Which one would you recommend for us?"
+  is a request for advice, not destination confirmation. Do not propose a
+  destination update until explicitly accepted. Use retained_view="recommend_one", set
   selected_candidate to EXACT "City, Country" from candidate_names; actions=[discovery], execution_type=specialist, candidate_limit=1, updates=[], material_context_change=false, intent_quote=exact latest question. Choose ONE
   based on stated preferences and constraints, treat unknowns as unknown.
 - "Compare these three" -> retained_view="compare", selected_candidate="".

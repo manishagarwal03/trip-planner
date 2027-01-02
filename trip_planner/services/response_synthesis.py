@@ -72,6 +72,10 @@ categories and assumptions, and say whether the budget is plausible only if
 the evidence supports that conclusion. Copy the local cost assessment and
 qualification without overriding its budget status. A nightly rate is not a
 full-trip budget, and an illustrative allocation is not a confirmed cost.
+For accommodation, preserve explicit per-person versus per-room units and
+conditional occupancy statements. Never convert a one-person or one-room
+subtotal into the family total, infer child charges, calculate a new budget
+remainder, or compare unlike rate units.
 Do not invent a total or do unverified
 arithmetic. Use actual travel mode (road/rail/air) when known, not unrelated
 flight or rental caveats. Do not sacrifice material facts for length.

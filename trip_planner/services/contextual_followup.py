@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from trip_planner.models.conversation import Capability, RouterDecision
 from trip_planner.models.hotel import HotelResearchReport
 from trip_planner.models.plan import ItineraryReport
-from trip_planner.services.budget import assess_costs, hotel_budget_findings, trip_nights
+from trip_planner.services.budget import assess_costs, comparable_room_rates, hotel_budget_findings, trip_nights
 from trip_planner.services.candidate_validation import normalize_text
 from trip_planner.services.conversation import DATE_REFERENCE, retained_hotel_names
 
@@ -99,6 +99,7 @@ def hotel_summaries(state):
              "amenities": [a[:80] for a in h.amenities[:5]],
              "family_friendly": h.family_friendly, "parking": h.parking_available,
              "vegetarian_breakfast": h.vegetarian_breakfast,
+             "price_basis": h.price_basis if h.price_evidence_ids and DATE_REFERENCE not in report.limitations else None,
              "nightly_price": (h.estimated_nightly_price.model_dump(mode="json")
                                if h.estimated_nightly_price and h.price_evidence_ids and h.price_basis
                                and DATE_REFERENCE not in report.limitations else None)}
@@ -132,7 +133,8 @@ def priced_choice(hotels, ctx, *, valid_ids):
     """Provisional cheapest suitable quoted rate; never assert true best value.
 
     Require every candidate's comparable currency and a grounded indicative
-    quote. Price basis/inclusions may still differ; explain that limitation.
+    quote with matching explicit room price basis. Occupancy and inclusions
+    remain unconfirmed; explain that limitation.
     Exclude indicated failures of requested family, parking or dietary needs.
     """
     if len(hotels) < 2 or len({normalize_text(h.name) for h in hotels}) != len(hotels):
@@ -140,6 +142,8 @@ def priced_choice(hotels, ctx, *, valid_ids):
     if any(not h.estimated_nightly_price or not h.price_basis
            or not set(h.price_evidence_ids) & valid_ids
            for h in hotels):
+        return None
+    if not comparable_room_rates(hotels):
         return None
     currencies = {h.estimated_nightly_price.currency for h in hotels}
     budget = ctx.constraints.total_budget
