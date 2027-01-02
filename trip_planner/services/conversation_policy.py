@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from trip_planner.models.conversation import (
     Capability, ContextField, ContextUpdate, ConversationState, RouterDecision,
-    TripContext, TurnDecision,
+    TripContext, TurnDecision, PendingAction, CombinedTurnDecision,
 )
 from trip_planner.services.candidate_validation import normalize_country, normalize_text
 from trip_planner.services.country_names import exact_country_name
@@ -277,7 +277,61 @@ def _residence_country_from_permit(value, quote):
             and bool(re.search(r"\b(?:UAE|United Arab Emirates)\s+Golden Visas?\b", quote, re.I)))
 
 
-def _value(update, current_date, pending_fields=()):
+# Ground a duration against a single statement, not arbitrary earlier context.
+_ROAD_MODE = re.compile(r"\b(?:driv\w*|road|car|self-drive)\b", re.I)
+_OTHER_MODE = re.compile(r"\b(?:flights?|fly\w*|flew|air(?:plane|port)?|train|rail|bus|ferry|walk\w*)\b", re.I)
+_ROAD_LIMIT = re.compile(
+    r"\b(?:max(?:imum)?|within|up to|limit|no more than|not more than|at most|under|less than|not exceed)"
+    r"\s+(?:(?:a|the|of|approximately|about|roughly|around|journey|driving|drive|travel|time)\s+){0,5}"
+    + _DURATION_EVIDENCE.pattern, re.I)
+_ROAD_DURATION = re.compile(_DURATION_EVIDENCE.pattern + r"\s*(?:of\s+|by\s+)?(?:driv\w*|road|car)\b|\b(?:driv\w*|road journey|car journey)\s*(?:for\s+|of\s+|time\s+)?"+_DURATION_EVIDENCE.pattern, re.I)
+
+
+def literal_duration(message):
+    """A unit-bearing answer to an explicitly asked duration question."""
+    match = _DURATION_VALUE.fullmatch(message.strip().rstrip(".!?").strip())
+    return match[0] if match and match[2] else None
+
+
+class RoadDurationError(ValueError):
+    """Constant reason codes safe for routing diagnostics."""
+
+
+def road_duration_hours(value, quote, message, pending_fields=()):
+    """Bind the quoted number to its current-turn road scope.
+
+    A stored car preference alone never establishes the meaning of a number.
+    A short answer is scoped only by a single pending road-duration question.
+    """
+    message = message if message is not None else quote
+    if not _contains(message, quote):
+        raise RoadDurationError("road_duration_ungrounded_quote")
+    try:
+        hours = normalize_flight_hours(value, quote)
+    except (ValueError, InvalidOperation):
+        raise RoadDurationError("road_duration_value_or_unit_mismatch") from None
+    if tuple(pending_fields) == ("max_drive_hours",) and literal_duration(message):
+        if normalize_flight_hours(value, message) == hours:
+            return hours
+    # Preserve decimal points; use sentence/clause boundaries that cannot
+    # silently join a duration from another topic to an earlier car preference.
+    scopes = [x for x in re.split(r"(?<=[.!?])\s+|[;\n]", message)
+              if _contains(x, quote)]
+    if len(scopes) != 1:
+        raise RoadDurationError("road_duration_ambiguous_scope")
+    scope = scopes[0]
+    # Positive upper-bound expressions are not negations of the constraint.
+    polarity = re.sub(r"\b(?:no|not) more than\b|\bnot exceed\b", "", scope, flags=re.I)
+    if (_UNCERTAIN.search(polarity) or re.search(r"\b(?:no|without|cancel|remove|hypothetical|rather|except)\b", polarity, re.I)
+            or _OTHER_MODE.search(scope) or not _ROAD_MODE.search(scope)
+            or not (_ROAD_LIMIT.search(scope) or _ROAD_DURATION.search(scope))
+            or len(list(_DURATION_EVIDENCE.finditer(scope))) != 1
+            or normalize_flight_hours(value, scope) != hours):
+        raise RoadDurationError("road_duration_ambiguous_scope")
+    return hours
+
+
+def _value(update, current_date, pending_fields=(), *, message=None):
     field, values, quote = update.field.value, update.values, update.quote
     if update.clear:
         if not _CLEAR.search(quote):
@@ -327,8 +381,8 @@ def _value(update, current_date, pending_fields=()):
         if field in {"max_flight_hours", "max_drive_hours"}:
             if len(values) != 1:
                 raise ValueError("one flight limit required")
-            if field == "max_drive_hours" and not re.search(r"\b(?:driv\w*|road|car)\b", quote, re.I):
-                raise ValueError("road duration must be stated")
+            if field == "max_drive_hours":
+                return road_duration_hours(values[0], quote, message, pending_fields)
             return normalize_flight_hours(values[0], quote)
         if field == "party_size" and field not in pending_fields:
             if len(values) != 1:
@@ -610,7 +664,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                 literal_range = explicit_same_month_range(message)
                 if literal_range and not update.clear and field != "duration_days":
                     update = update.model_copy(update={"quote": literal_range[2]})
-                trial[field] = _value(update, current_date, {p.required_field for p in state.pending_actions})
+                trial[field] = _value(update, current_date, [p.required_field for p in state.pending_actions], message=message)
             data = TripContext.model_validate(trial).model_dump(mode="python")
             applied.extend(u.field.value for u in date_updates)
         except (ValueError, InvalidOperation, ValidationError):
@@ -676,7 +730,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
                     _norm(update.values[0]) == _norm(selected[0])):
                 value = selected[0]
             else:
-                value = _value(update, current_date, {p.required_field for p in state.pending_actions})
+                value = _value(update, current_date, [p.required_field for p in state.pending_actions], message=message)
             if not qualified_country and split and field == "destination" and value and "," in value:
                 city, suffix = value.rsplit(",", 1)
                 qualified_country = exact_country_name(suffix.strip())
@@ -752,7 +806,7 @@ def prepare_decision(state: ConversationState, proposed: RouterDecision, message
             data = checked.model_dump(mode="python")
             applied.append(field)
         except (ValueError, InvalidOperation, ValidationError) as exc:
-            rejected.append({"field": field, "reason": type(exc).__name__})
+            rejected.append({"field": field, "reason": str(exc) if isinstance(exc, RoadDurationError) else type(exc).__name__})
     # Derive a redundant total only from independently validated composition.
     # Do not override an explicitly stated contradictory total.
     counts = data.get("travellers") or {}
@@ -1133,3 +1187,60 @@ def can_plan_provisionally(intent, context, message, rejected, updates=(), pendi
     durations = {int(_WORD_NUMBERS.get(m[1].lower(), m[1]))
                  for m in re.finditer(r"\b(" + _DURATION_NUMBER + r")[ -]days?\b", message, re.I)}
     return not durations or durations == {context.duration_days}
+# Context repair is deliberately limited to the reproduced discovery failure.
+# Do not auto-resume paid/direct tools, multi-action changes or transactions
+# whose other required facts were rolled back.
+def discovery_duration_repair(intent, state, message, rejected, applied, kept):
+    if (intent.execution_type != "specialist"
+            or intent.actions != [Capability.DISCOVERY]
+            or intent.replace_trip_location or intent.resume_pending
+            or intent.retained_view or intent.compare_previous_candidates
+            or not _contains(message, intent.intent_quote)
+            or not 1 <= len(message) <= 2000
+            or state.context.max_drive_hours is not None
+            or state.pending_actions
+            or not _ROAD_MODE.search(message) or not _DURATION_EVIDENCE.search(message)
+            or {r.get("field") for r in rejected} != {"max_drive_hours"}
+            or set(applied) - set(kept)):
+        return None
+    return PendingAction(action=Capability.DISCOVERY, required_field="max_drive_hours",
+        question="What is your maximum driving time (for example, 5 hours)?",
+        request=message, candidate_limit=max(1, min(5, intent.candidate_limit)),
+        research_scope=intent.research_scope, context_repair=True)
+
+
+def active_duration_repair(state):
+    """Require the actual immediately preceding assistant question."""
+    if len(state.pending_actions) != 1 or not state.history:
+        return None
+    pending = state.pending_actions[0]
+    last = state.history[-1]
+    if (pending.context_repair and pending.action == Capability.DISCOVERY
+            and pending.required_field == "max_drive_hours"
+            and state.context.max_drive_hours is None
+            and last.role == "assistant" and _contains(last.text, pending.question)):
+        return pending
+    return None
+
+
+def duration_repair_answer(state, message):
+    """Bind a literal unit-bearing answer to one active typed repair.
+
+    No language intent matching: the requested action came from the prior
+    validated intent, and the answer must pass the normal evidence validator.
+    Richer replies remain the Concierge's responsibility.
+    """
+    pending = active_duration_repair(state)
+    value = literal_duration(message)
+    if not pending or value is None:
+        return None
+    try:
+        road_duration_hours(value, message, message, {"max_drive_hours"})
+    except (ValueError, InvalidOperation):
+        # Preserve the question on invalid numeric answers, without a call.
+        return RouterDecision(execution_type="clarification", reply=pending.question)
+    return CombinedTurnDecision(execution_type="specialist", actions=[pending.action],
+        intent_quote=message, context_extraction_required=True,
+        material_context_change=True, resume_pending=True,
+        candidate_limit=pending.candidate_limit, research_scope=pending.research_scope,
+        updates=[ContextUpdate(field="max_drive_hours", values=[value], quote=message)])

@@ -110,7 +110,7 @@ def capture_state(state, budget, *, include_content=False):
         "hotel_reference_present": bool(state.recent_hotel_candidate),
         "pending_actions": [
             {"action": p.action.value, "required_field": p.required_field,
-             "candidate_limit": p.candidate_limit}
+             "candidate_limit": p.candidate_limit, "context_repair": p.context_repair}
             for p in state.pending_actions
         ],
         "discoveries": {

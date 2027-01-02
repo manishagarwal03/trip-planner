@@ -171,7 +171,7 @@ class ConversationRuntime:
             for row in validated.updates:
                 try:
                     _value(row, task_input.current_date,
-                           {p.required_field for p in task_input.pending_actions})
+                           [p.required_field for p in task_input.pending_actions], message=task_input.message)
                     valid_fields.add(row.field.value)
                 except (ValueError, InvalidOperation, ValidationError):
                     pass  # retain original rejection if the audit cannot repair it
@@ -207,7 +207,7 @@ class ConversationRuntime:
                     if audit:
                         try:
                             _value(row, task_input.current_date,
-                                   {p.required_field for p in task_input.pending_actions})
+                                   [p.required_field for p in task_input.pending_actions], message=task_input.message)
                         except (ValueError, InvalidOperation, ValidationError):
                             continue
                     additions.append(row)

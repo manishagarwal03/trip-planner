@@ -385,6 +385,7 @@ class PendingAction(DomainModel):
     request: str
     candidate_limit: int = Field(default=3, ge=1, le=5)
     research_scope: str = ""
+    context_repair: bool = False
 
 
 class ConversationState(DomainModel):

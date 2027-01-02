@@ -18,7 +18,8 @@ from trip_planner.services.conversation import (
 
 from trip_planner.services.conversation_policy import (prepare_decision,
     can_continue_without_context, has_material_context_rejection, blocking_context_rejections,
-    partial_context_on_block, context_clarification, can_plan_provisionally, explicit_retained_selection)
+    partial_context_on_block, context_clarification, can_plan_provisionally, explicit_retained_selection,
+    active_duration_repair, discovery_duration_repair, duration_repair_answer)
 from trip_planner.services.conversation_presentation import (
     candidate_summaries, SourceFootnotes, compact_discovery, compact_report,
     retained_response, setup_acknowledgement, scoped_transport_report, flight_only_question, record_only_request,
@@ -92,9 +93,20 @@ class ConversationFlow(Flow[TurnState]):
     def understand(self):
         state = self.state.conversation
         self._prior_discoveries = list(state.discoveries)
+        # A context-repair question is valid only on its immediate reply.
+        self._repair_reasked = False
+        self._new_repair = False
+        if active_duration_repair(state) is None:
+            state.pending_actions = [p for p in state.pending_actions if not p.context_repair]
+        repair_answer = duration_repair_answer(state, self.state.message)
         greeting = re.fullmatch(r"(?:hi|hello|hey|how are you|hi[, ]+how are you)[.!? ]*", self.state.message, re.I)
         local, self._reference_outcome = local_followup(state, self.state.message)
-        if local is not None:
+        if repair_answer is not None:
+            decision = repair_answer
+            self._repair_reasked = decision.execution_type == "clarification"
+            metric = {"stage": "understand_turn", "elapsed_seconds": 0.0,
+                      "token_usage": {}, "local_reply": True, "context_repair_answer": True}
+        elif local is not None:
             decision = local
             metric = {"stage": "understand_turn", "elapsed_seconds": 0.0,
                       "token_usage": {}, "local_reply": True, "reference_outcome": self._reference_outcome}
@@ -313,6 +325,13 @@ class ConversationFlow(Flow[TurnState]):
             if kept:
                 self.state.routing["invalidated_reports"] = apply_context(state, context)
                 reply = "I've saved the other confirmed details. " + reply
+        pending = discovery_duration_repair(intent, state, self.state.message,
+            self.state.routing.get("rejected_updates", []),
+            self.state.routing.get("applied_fields", []), kept)
+        if pending is not None:
+            state.pending_actions = [pending]
+            self._new_repair = True
+            reply = ("I've saved the other confirmed details. " if kept else "") + pending.question
         self._proposal = RouterDecision(execution_type="direct_reply", reply=reply)
         self.state.decision = TurnDecision(context=state.context, reply=reply)
         self.state.resumed = []
@@ -371,6 +390,9 @@ class ConversationFlow(Flow[TurnState]):
             conversation.pending_actions = blocked
         elif self.state.message.strip().lower() in {"cancel", "never mind", "forget it", "stop"}:
             conversation.pending_actions = []
+        # Do not carry a repair into a later unrelated conversation turn.
+        if not (self._new_repair or self._repair_reasked):
+            conversation.pending_actions = [p for p in conversation.pending_actions if not p.context_repair]
         self.state.questions = list(dict.fromkeys(p.question for p in blocked))
         self.state.routing.update({
             "accepted_actions": [a.value for a in self.state.actions],
@@ -639,6 +661,8 @@ class ConversationFlow(Flow[TurnState]):
                     # disabled on a degraded combined turn.
                     policy = (replace(policy, flights=False)
                               if self.state.routing.get("context_handled_inline") else LiveToolPolicy())
+                if any(p.context_repair for p in self.state.resumed):
+                    policy = LiveToolPolicy()
                 if provisional or (scope and not set(required_research(
                         action, task_input.pending_request or task_input.message)) & {"flights", "places", "route"}):
                     # No discretionary paid lookup for a rough estimate or comparison.
@@ -895,6 +919,7 @@ class TripConversation:
             return TurnResult(reply="Invalid live lookup. Use /lookup-help for examples.",
                               metrics=[{"stage": "turn", "elapsed_seconds": 0.0}])
         if lookup is not None:
+            self.state.pending_actions = [p for p in self.state.pending_actions if not p.context_repair]
             reply, metric = self.direct_lookups.execute(lookup)
             return TurnResult(reply=reply, actions=[lookup.action],
                               routing={"direct_lookup": lookup.kind, "llm_bypassed": True},

@@ -142,8 +142,11 @@ No inferred or repeated facts, placeholders, prior-state quotes or paraphrased e
   start_date, return_date and duration_days consistently. Do not infer
   duration from hotel availability, excursion dates or tentative alternatives.
 - For discovery independently capture explicit origin_country, travel_scope
-  (domestic/international), max_drive_hours (numeric hours; quote includes the
-  road/drive mode and duration) and mobility_preferences (e.g. quoted car preference).
+  (domestic/international), max_drive_hours (numeric hours; quote the actual
+  duration, preferably the entire statement linking it to road travel) and
+  mobility_preferences (e.g. quoted car preference). A short answer with a
+  duration unit may resolve a single pending driving-time question; do not
+  infer its meaning from a prior car preference alone.
   Do not infer country from a city. Notes are optional for remaining quoted
   requirements such as trip purpose, not a substitute for these typed fields.
   Do not repeat typed facts in notes. Each note value must occur verbatim in its evidence quote. Never copy example
